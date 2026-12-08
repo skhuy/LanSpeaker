@@ -1029,6 +1029,37 @@
     }, delay);
   }
 
+  const MIC_WORKLET_SOURCE = `
+class LanSpeakerMicWorklet extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.frameSize = 480;
+    this.buf = new Float32Array(this.frameSize);
+    this.offset = 0;
+  }
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || input.length === 0) return true;
+    const ch = input[0];
+    if (!ch || ch.length === 0) return true;
+    let i = 0;
+    while (i < ch.length) {
+      const copyCount = Math.min(this.frameSize - this.offset, ch.length - i);
+      this.buf.set(ch.subarray(i, i + copyCount), this.offset);
+      this.offset += copyCount;
+      i += copyCount;
+      if (this.offset >= this.frameSize) {
+        const out = new Float32Array(this.buf);
+        this.port.postMessage(out, [out.buffer]);
+        this.offset = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
+`;
+
   let micActive = false;
   let micSeq = 0;
   let micStream = null;
@@ -1038,6 +1069,8 @@
   let micSilenceGain = null;
   let micPeak = 0;
   let micAec = false;
+  let micWatchdog = null;
+  let micFrameCount = 0;
 
   if (!window.isSecureContext && location.protocol !== 'https:') {
     httpsNotice.style.display = 'flex';
@@ -1054,6 +1087,7 @@
 
   function sendMicFrame(monoFloat32, sampleRate) {
     if (!micActive || !monoFloat32 || monoFloat32.length === 0) return;
+    micFrameCount++;
     let peak = 0;
     for (let i = 0; i < monoFloat32.length; i += 4) {
       const a = Math.abs(monoFloat32[i]);
@@ -1079,6 +1113,11 @@
 
   async function stopMic() {
     micActive = false;
+    micFrameCount = 0;
+    if (micWatchdog) {
+      clearTimeout(micWatchdog);
+      micWatchdog = null;
+    }
     notifyMicState(false);
     if (micNode) {
       try { micNode.disconnect(); } catch (_) {}
@@ -1100,8 +1139,8 @@
       try { await micCtx.close(); } catch (_) {}
       micCtx = null;
     }
-    if ('audioSession' in navigator && isPlaying) {
-      try { navigator.audioSession.type = 'playback'; } catch (_) {}
+    if ('audioSession' in navigator) {
+      try { navigator.audioSession.type = isPlaying ? 'playback' : 'auto'; } catch (_) {}
     }
     micBtn.classList.remove('active');
     micBtnTxt.textContent = '开启麦克风';
@@ -1109,40 +1148,85 @@
     micHint.textContent = '将本设备实时作为电脑无线麦克风';
   }
 
-  async function startMic() {
-    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      httpsNotice.style.display = 'flex';
-      micHint.textContent = '当前 HTTP 连接被浏览器限制调用麦克风，请点击下方切换到 HTTPS';
-      return;
+  function attachScriptProcessorMic() {
+    if (!micCtx || !micSource || !micSilenceGain) return;
+    if (micNode) {
+      try { micNode.disconnect(); } catch (_) {}
+      micNode = null;
     }
-    try {
-      if ('audioSession' in navigator && !isPlaying) {
-        try { navigator.audioSession.type = 'play-and-record'; } catch (_) {}
-      }
-      micStream = await navigator.mediaDevices.getUserMedia({
+    micNode = micCtx.createScriptProcessor(512, 1, 1);
+    micNode.onaudioprocess = (ev) => {
+      const ch = ev.inputBuffer.getChannelData(0);
+      sendMicFrame(ch, micCtx.sampleRate);
+    };
+    micSource.connect(micNode);
+    micNode.connect(micSilenceGain);
+    micSilenceGain.connect(micCtx.destination);
+    micBadge.textContent = `${micCtx.sampleRate} HZ · SCRIPT`;
+  }
+
+  async function acquireMicStream() {
+    const candidates = [
+      {
         audio: {
           echoCancellation: micAec,
           noiseSuppression: micAec,
           autoGainControl: false,
           channelCount: 1
         }
-      });
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      },
+      { audio: { echoCancellation: micAec } },
+      { audio: true }
+    ];
+    let lastErr = null;
+    for (let i = 0; i < candidates.length; i++) {
       try {
-        micCtx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
-      } catch (_) {
-        micCtx = new AudioCtx({ latencyHint: 'interactive' });
+        return await navigator.mediaDevices.getUserMedia(candidates[i]);
+      } catch (e) {
+        lastErr = e;
+        if (e && (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError')) {
+          throw e;
+        }
       }
+    }
+    throw lastErr || new Error('无法获取麦克风权限');
+  }
+
+  async function startMic() {
+    if (!window.isSecureContext) {
+      httpsNotice.style.display = 'flex';
+      micHint.textContent = '当前 HTTP 连接被浏览器限制调用麦克风，请点击下方切换到 HTTPS';
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      micHint.textContent = '当前内置浏览器不支持调用麦克风（如微信/QQ内置浏览器），请点右上角选择「在 Safari / 浏览器中打开」';
+      return;
+    }
+
+    try {
+      if ('audioSession' in navigator) {
+        try { navigator.audioSession.type = 'play-and-record'; } catch (_) {}
+      }
+
+      // Synchronously create & unlock AudioContext inside user gesture before awaiting getUserMedia (required by iOS Safari)
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      micCtx = new AudioCtx();
+      micCtx.resume().catch(() => {});
+
+      micStream = await acquireMicStream();
       await micCtx.resume();
 
       micSource = micCtx.createMediaStreamSource(micStream);
       micSilenceGain = micCtx.createGain();
       micSilenceGain.gain.value = 0;
 
+      micFrameCount = 0;
       let micEngine = 'ScriptProcessor';
       if (micCtx.audioWorklet) {
+        let blobUrl = null;
         try {
-          await micCtx.audioWorklet.addModule('/mic-worklet.js');
+          blobUrl = URL.createObjectURL(new Blob([MIC_WORKLET_SOURCE], { type: 'application/javascript' }));
+          await micCtx.audioWorklet.addModule(blobUrl);
           micNode = new AudioWorkletNode(micCtx, 'lan-speaker-mic-worklet', {
             numberOfInputs: 1,
             numberOfOutputs: 1,
@@ -1151,34 +1235,47 @@
           micNode.port.onmessage = (ev) => {
             if (ev.data) sendMicFrame(ev.data, micCtx.sampleRate);
           };
+          micSource.connect(micNode);
+          micNode.connect(micSilenceGain);
+          micSilenceGain.connect(micCtx.destination);
           micEngine = 'AudioWorklet';
         } catch (_) {
           micNode = null;
+        } finally {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
         }
       }
-      if (!micNode) {
-        micNode = micCtx.createScriptProcessor(512, 1, 1);
-        micNode.onaudioprocess = (ev) => {
-          const ch = ev.inputBuffer.getChannelData(0);
-          sendMicFrame(ch, micCtx.sampleRate);
-        };
-      }
 
-      micSource.connect(micNode);
-      micNode.connect(micSilenceGain);
-      micSilenceGain.connect(micCtx.destination);
+      if (!micNode) {
+        attachScriptProcessorMic();
+      } else {
+        micBadge.textContent = `${micCtx.sampleRate} HZ · ${micEngine.toUpperCase()}`;
+        micWatchdog = setTimeout(() => {
+          if (micActive && micFrameCount === 0) {
+            attachScriptProcessorMic();
+          }
+        }, 700);
+      }
 
       micActive = true;
       notifyMicState(true);
       micBtn.classList.add('active');
       micBtnTxt.textContent = '麦克风推流中';
-      micBadge.textContent = `${micCtx.sampleRate} HZ · ${micEngine.toUpperCase()}`;
       micHint.textContent = isPlaying
         ? '推流中 · 如仍觉手机音量变小，建议一台做音响、另一台做麦克风'
         : '正在实时发送 32-bit 浮点单声道音频到电脑';
     } catch (e) {
       await stopMic();
-      micHint.textContent = '麦克风开启失败: ' + (e && e.message ? e.message : e);
+      const name = (e && e.name) ? e.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        micHint.textContent = '麦克风权限被拒绝：请在 Safari 地址栏「大小/AA → 网站设置」或系统隐私设置中允许麦克风';
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        micHint.textContent = '未检测到可用的麦克风输入设备';
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        micHint.textContent = '麦克风正被其他应用占用，请关闭后重试';
+      } else {
+        micHint.textContent = '麦克风开启失败: ' + (name ? `${name}: ` : '') + (e && e.message ? e.message : e);
+      }
     }
   }
 
