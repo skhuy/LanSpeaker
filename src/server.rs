@@ -591,18 +591,22 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
                         state.notify_host();
                     }
                     ClientIncoming::MicState { active } => {
-                        {
+                        let was_active = {
                             let mut clients = state.clients.write().await;
+                            let prev = clients.get(&device_id).map(|c| c.mic_active).unwrap_or(false);
                             if let Some(c) = clients.get_mut(&device_id) {
                                 c.mic_active = active;
                                 if !active {
                                     c.mic_peak = 0.0;
                                 }
                             }
-                        }
+                            prev
+                        };
                         if !active {
                             let mut map = state.mic_buffers.lock().unwrap();
                             map.remove(&device_id);
+                        } else if !was_active {
+                            maybe_auto_enable_mic(&state).await;
                         }
                         state.notify_host();
                     }
@@ -611,10 +615,17 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
             Message::Binary(bin) => {
                 if let Some((_seq, sr, _ch, mono)) = parse_mic1_packet(&bin) {
                     let peak = push_mic_samples(&state, &device_id, sr, &mono);
-                    let mut clients = state.clients.write().await;
-                    if let Some(c) = clients.get_mut(&device_id) {
-                        c.mic_active = true;
-                        c.mic_peak = peak;
+                    let was_active = {
+                        let mut clients = state.clients.write().await;
+                        let prev = clients.get(&device_id).map(|c| c.mic_active).unwrap_or(false);
+                        if let Some(c) = clients.get_mut(&device_id) {
+                            c.mic_active = true;
+                            c.mic_peak = peak;
+                        }
+                        prev
+                    };
+                    if !was_active {
+                        maybe_auto_enable_mic(&state).await;
                     }
                 }
             }
@@ -637,6 +648,27 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
         }
     }
     state.notify_host();
+}
+
+async fn maybe_auto_enable_mic(state: &AppState) {
+    if state.get_mic_enabled() {
+        return;
+    }
+    let active_mic = state.active_mic_device_id.read().await.clone();
+    let active_cap = state.active_capture_device_id.read().await.clone();
+    if let Some(mic_id) = active_mic {
+        if mic_id != active_cap {
+            state.mic_enabled.store(true, Ordering::Relaxed);
+            let lat = state.get_global_latency_ms();
+            let follow = state.get_follow_system_volume();
+            let sel = state.selected_device_id.read().await.clone();
+            let mic_muted = state.get_mic_muted();
+            let mic_gain = state.get_mic_master_gain();
+            let mic_dev = state.mic_output_device_id.read().await.clone();
+            state.save_global_config(lat, follow, sel, true, mic_muted, mic_gain, mic_dev);
+            state.notify_host();
+        }
+    }
 }
 
 async fn ws_host_upgrade(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {

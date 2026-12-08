@@ -71,6 +71,7 @@ pub fn push_mic_samples(state: &AppState, device_id: &str, sample_rate: u32, mon
             sample_rate,
             last_push: Instant::now(),
             peak: 0.0,
+            primed: false,
         });
     entry.sample_rate = sample_rate;
     entry.last_push = Instant::now();
@@ -144,9 +145,17 @@ pub fn mix_mic_frames(
                 continue;
             }
             if buf.samples.is_empty() {
+                buf.primed = false;
                 continue;
             }
             let in_rate = buf.sample_rate.max(8_000);
+            let prime_frames = ((in_rate as usize) * 10) / 1000;
+            if !buf.primed {
+                if buf.samples.len() < prime_frames {
+                    continue;
+                }
+                buf.primed = true;
+            }
             let total_gain = dev_gain * master_gain;
 
             if in_rate == out_rate {
@@ -175,6 +184,9 @@ pub fn mix_mic_frames(
                 let consumed = ((usable_out as f64) * ratio).round() as usize;
                 let drain_n = consumed.min(avail);
                 buf.samples.drain(..drain_n);
+            }
+            if buf.samples.is_empty() {
+                buf.primed = false;
             }
         }
     }
@@ -512,6 +524,14 @@ pub fn spawn_vbcable_install(state: Arc<AppState>) -> bool {
 
             match run_vbcable_install_blocking(&bg_state) {
                 Ok(true) => {
+                    bg_state.mic_enabled.store(true, Ordering::Relaxed);
+                    let lat = bg_state.get_global_latency_ms();
+                    let follow = bg_state.get_follow_system_volume();
+                    let sel = bg_state.selected_device_id.blocking_read().clone();
+                    let mic_muted = bg_state.get_mic_muted();
+                    let mic_gain = bg_state.get_mic_master_gain();
+                    let mic_dev = bg_state.mic_output_device_id.blocking_read().clone();
+                    bg_state.save_global_config(lat, follow, sel, true, mic_muted, mic_gain, mic_dev);
                     bg_state.set_vbcable_status_blocking(
                         "installed",
                         "VB-Cable 安装完成！已自动绑定 CABLE Input；请在 Windows 声音输入设备或微信/OBS 中选择：CABLE Output (VB-Audio Virtual Cable)",
@@ -661,10 +681,15 @@ fn mic_render_session(
         std::thread::sleep(Duration::from_millis(3));
 
         let avail_space = audio_client.get_available_space_in_frames()? as usize;
-        if avail_space == 0 {
+        let max_pad = ((rate as usize * 20) / 1000).min(buf_frames);
+        let current_pad = buf_frames.saturating_sub(avail_space);
+        if current_pad >= max_pad {
             continue;
         }
-        let target_frames = avail_space.min(mix_mono.len());
+        let target_frames = (max_pad - current_pad).min(avail_space).min(mix_mono.len());
+        if target_frames == 0 {
+            continue;
+        }
         let _peak = mix_mic_frames(state, rate, target_frames, &mut mix_mono[..target_frames]);
         encode_mono_to_native_render(
             &mix_mono[..target_frames],

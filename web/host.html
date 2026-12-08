@@ -1000,7 +1000,7 @@
     const usingCable = !!(snap.active_mic_device_name && /cable input/i.test(snap.active_mic_device_name));
     if (snap.vbcable_installed && usingCable) {
       micInputGuide.className = 'mic-guide ok';
-      micGuideText.innerHTML = '系统输入设备请选择：<code>CABLE Output (VB-Audio Virtual Cable)</code><br><span style="opacity:0.85;">提示：可在 Windows 声音设置中将其重命名为“LanSpeaker 无线麦克风”，微信 / OBS / 会议软件直接选中即可使用。</span>';
+      micGuideText.innerHTML = '系统输入设备请选择：<code>CABLE Output (VB-Audio Virtual Cable)</code><br><span style="opacity:0.85;">提示：可在 Windows 声音设置中重命名为“LanSpeaker 无线麦克风”。如通话软件开启麦时系统自动压低其他声音，请在 Windows「声音控制面板 → 通信」选择「不执行任何操作」。</span>';
       installVbCableBtn.style.display = 'none';
     } else if (!snap.vbcable_installed) {
       micInputGuide.className = 'mic-guide need';

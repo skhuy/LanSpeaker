@@ -51,6 +51,7 @@ pub struct MicClientBuffer {
     pub sample_rate: u32,
     pub last_push: Instant,
     pub peak: f32,
+    pub primed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

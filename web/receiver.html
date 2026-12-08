@@ -313,7 +313,7 @@
         <span class="m-led"></span>
         <span id="micBtnTxt">开启麦克风</span>
       </button>
-      <button class="mute-btn" id="micAecBtn" title="关闭可获取无修饰原声，开启可防啸叫">防啸叫: 开</button>
+      <button class="mute-btn muted" id="micAecBtn" title="默认关闭以防压低音响音量；仅同设备产生回声时开启">防啸叫: 关</button>
     </div>
     <div class="meter-well" style="margin-top:10px;"><div class="meter-fill" id="micMeterFill"></div></div>
     <div class="sub-hint" id="micHint" style="text-align:left;margin-top:6px;">将本设备实时作为电脑无线麦克风</div>
@@ -353,6 +353,13 @@
   };
 
   function getDeviceId() {
+    const urlDid = new URLSearchParams(location.search).get('did');
+    if (urlDid && urlDid.trim()) {
+      const cleanDid = urlDid.trim();
+      localStorage.setItem('lan_speaker_device_id', cleanDid);
+      try { history.replaceState(null, '', location.pathname); } catch (_) {}
+      return cleanDid;
+    }
     let id = localStorage.getItem('lan_speaker_device_id');
     if (!id) {
       if (window.crypto && crypto.randomUUID) {
@@ -1030,13 +1037,13 @@
   let micNode = null;
   let micSilenceGain = null;
   let micPeak = 0;
-  let micAec = true;
+  let micAec = false;
 
   if (!window.isSecureContext && location.protocol !== 'https:') {
     httpsNotice.style.display = 'flex';
   }
   goHttpsBtn.addEventListener('click', () => {
-    location.href = `https://${location.hostname}:${httpsPort}/`;
+    location.href = `https://${location.hostname}:${httpsPort}/?did=${encodeURIComponent(deviceId)}`;
   });
 
   function notifyMicState(active) {
@@ -1109,7 +1116,7 @@
       return;
     }
     try {
-      if ('audioSession' in navigator) {
+      if ('audioSession' in navigator && !isPlaying) {
         try { navigator.audioSession.type = 'play-and-record'; } catch (_) {}
       }
       micStream = await navigator.mediaDevices.getUserMedia({
@@ -1166,7 +1173,9 @@
       micBtn.classList.add('active');
       micBtnTxt.textContent = '麦克风推流中';
       micBadge.textContent = `${micCtx.sampleRate} HZ · ${micEngine.toUpperCase()}`;
-      micHint.textContent = '正在实时发送 32-bit 浮点单声道音频到电脑';
+      micHint.textContent = isPlaying
+        ? '推流中 · 如仍觉手机音量变小，建议一台做音响、另一台做麦克风'
+        : '正在实时发送 32-bit 浮点单声道音频到电脑';
     } catch (e) {
       await stopMic();
       micHint.textContent = '麦克风开启失败: ' + (e && e.message ? e.message : e);
