@@ -1,4 +1,3 @@
-use crate::config::AudioQuality;
 use crate::state::{AppState, AudioDeviceInfo, TestToneMode};
 use bytes::{BufMut, Bytes, BytesMut};
 use std::collections::VecDeque;
@@ -17,163 +16,6 @@ pub const PACKET_HEADER_BYTES: usize = 24;
 pub const FLAG_TEST_TONE: u16 = 1 << 0;
 pub const FLAG_STREAM_RESUME: u16 = 1 << 1;
 
-const IMA_INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
-const IMA_STEP_TABLE: [i32; 89] = [
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
-    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
-    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
-    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
-    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
-];
-
-#[derive(Default)]
-pub struct StereoAdpcmState {
-    pub idx_l: i32,
-    pub idx_r: i32,
-}
-
-#[inline]
-fn next_tpdf_lsb(rng: &mut u32) -> f64 {
-    let mut x = *rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    let r1 = (x as f64) / (u32::MAX as f64);
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    let r2 = (x as f64) / (u32::MAX as f64);
-    *rng = x;
-    r1 - r2
-}
-
-#[inline]
-fn ima_encode_sample(sample: i32, pred: &mut i32, index: &mut i32) -> u8 {
-    let step = IMA_STEP_TABLE[*index as usize];
-    let mut diff = sample - *pred;
-    let mut nibble: u8 = 0;
-    if diff < 0 {
-        nibble = 8;
-        diff = -diff;
-    }
-    let mut vpdiff = step >> 3;
-    if diff >= step {
-        nibble |= 4;
-        diff -= step;
-        vpdiff += step;
-    }
-    if diff >= (step >> 1) {
-        nibble |= 2;
-        diff -= step >> 1;
-        vpdiff += step >> 1;
-    }
-    if diff >= (step >> 2) {
-        nibble |= 1;
-        vpdiff += step >> 2;
-    }
-    if (nibble & 8) != 0 {
-        *pred -= vpdiff;
-    } else {
-        *pred += vpdiff;
-    }
-    *pred = (*pred).clamp(-32768, 32767);
-    *index = (*index + IMA_INDEX_TABLE[nibble as usize]).clamp(0, 88);
-    nibble
-}
-
-pub fn encode_aud2_packet_quality(
-    seq: u32,
-    stream_time_ms: f64,
-    sample_rate: u32,
-    base_flags: u16,
-    quality: AudioQuality,
-    pcm_f32_stereo: &[f32],
-    rng_state: &mut u32,
-    adpcm_state: &mut StereoAdpcmState,
-) -> Bytes {
-    let frames = pcm_f32_stereo.len() / 2;
-    let payload_cap = match quality {
-        AudioQuality::F32 => frames * 8,
-        AudioQuality::Pcm24 => frames * 6,
-        AudioQuality::Pcm16 => frames * 4,
-        AudioQuality::Adpcm => {
-            if frames > 0 {
-                8 + (frames - 1)
-            } else {
-                0
-            }
-        }
-    };
-    let flags = (base_flags & 0x00ff) | ((quality.to_u8() as u16) << 8);
-    let mut buf = BytesMut::with_capacity(PACKET_HEADER_BYTES + payload_cap);
-    buf.put_slice(b"AUD2");
-    buf.put_u32_le(seq);
-    buf.put_f64_le(stream_time_ms);
-    buf.put_u32_le(sample_rate);
-    buf.put_u16_le(CHANNELS);
-    buf.put_u16_le(flags);
-
-    match quality {
-        AudioQuality::F32 => {
-            for &sample in pcm_f32_stereo {
-                buf.put_f32_le(sample);
-            }
-        }
-        AudioQuality::Pcm24 => {
-            for &sample in pcm_f32_stereo {
-                let scaled = (sample as f64).clamp(-1.0, 0.99999988) * 8_388_608.0 + next_tpdf_lsb(rng_state);
-                let q = scaled.round().clamp(-8_388_608.0, 8_388_607.0) as i32;
-                let le = q.to_le_bytes();
-                buf.put_slice(&le[0..3]);
-            }
-        }
-        AudioQuality::Pcm16 => {
-            for &sample in pcm_f32_stereo {
-                let scaled = (sample as f64).clamp(-1.0, 0.99996948) * 32768.0 + next_tpdf_lsb(rng_state);
-                let q = scaled.round().clamp(-32768.0, 32767.0) as i16;
-                buf.put_i16_le(q);
-            }
-        }
-        AudioQuality::Adpcm => {
-            if frames > 0 {
-                let mut pred_l = (pcm_f32_stereo[0].clamp(-1.0, 0.99996948) * 32768.0)
-                    .round()
-                    .clamp(-32768.0, 32767.0) as i32;
-                let mut pred_r = (pcm_f32_stereo[1].clamp(-1.0, 0.99996948) * 32768.0)
-                    .round()
-                    .clamp(-32768.0, 32767.0) as i32;
-                let mut idx_l = adpcm_state.idx_l.clamp(0, 88);
-                let mut idx_r = adpcm_state.idx_r.clamp(0, 88);
-
-                buf.put_i16_le(pred_l as i16);
-                buf.put_u8(idx_l as u8);
-                buf.put_u8(0);
-                buf.put_i16_le(pred_r as i16);
-                buf.put_u8(idx_r as u8);
-                buf.put_u8(0);
-
-                for f in 1..frames {
-                    let sl = (pcm_f32_stereo[f * 2].clamp(-1.0, 0.99996948) * 32768.0)
-                        .round()
-                        .clamp(-32768.0, 32767.0) as i32;
-                    let sr = (pcm_f32_stereo[f * 2 + 1].clamp(-1.0, 0.99996948) * 32768.0)
-                        .round()
-                        .clamp(-32768.0, 32767.0) as i32;
-                    let nl = ima_encode_sample(sl, &mut pred_l, &mut idx_l);
-                    let nr = ima_encode_sample(sr, &mut pred_r, &mut idx_r);
-                    buf.put_u8((nl & 0x0f) | ((nr & 0x0f) << 4));
-                }
-
-                adpcm_state.idx_l = idx_l;
-                adpcm_state.idx_r = idx_r;
-            }
-        }
-    }
-
-    buf.freeze()
-}
-
-#[cfg(test)]
 pub fn encode_aud2_packet(
     seq: u32,
     stream_time_ms: f64,
@@ -181,18 +23,17 @@ pub fn encode_aud2_packet(
     flags: u16,
     pcm_f32_stereo: &[f32],
 ) -> Bytes {
-    let mut rng = 0x1234_5678u32;
-    let mut adpcm = StereoAdpcmState::default();
-    encode_aud2_packet_quality(
-        seq,
-        stream_time_ms,
-        sample_rate,
-        flags,
-        AudioQuality::F32,
-        pcm_f32_stereo,
-        &mut rng,
-        &mut adpcm,
-    )
+    let mut buf = BytesMut::with_capacity(PACKET_HEADER_BYTES + pcm_f32_stereo.len() * 4);
+    buf.put_slice(b"AUD2");
+    buf.put_u32_le(seq);
+    buf.put_f64_le(stream_time_ms);
+    buf.put_u32_le(sample_rate);
+    buf.put_u16_le(CHANNELS);
+    buf.put_u16_le(flags);
+    for &sample in pcm_f32_stereo {
+        buf.put_f32_le(sample);
+    }
+    buf.freeze()
 }
 
 pub fn generate_test_tone_f32(
@@ -579,11 +420,11 @@ impl EndpointVolumeReader {
 }
 
 #[cfg(windows)]
-struct HighResTimerGuard;
+pub(crate) struct HighResTimerGuard;
 
 #[cfg(windows)]
 impl HighResTimerGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         #[link(name = "winmm")]
         extern "system" {
             fn timeBeginPeriod(u_period: u32) -> u32;
@@ -615,11 +456,11 @@ impl Drop for HighResTimerGuard {
 }
 
 #[cfg(not(windows))]
-struct HighResTimerGuard;
+pub(crate) struct HighResTimerGuard;
 
 #[cfg(not(windows))]
 impl HighResTimerGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 }
@@ -648,6 +489,7 @@ fn find_active_audio_device(
     enumerator: &DeviceEnumerator,
     current_id: &str,
     default_id: &str,
+    skip_id: Option<&str>,
 ) -> Option<String> {
     let collection = enumerator.get_device_collection(Direction::Render).ok()?;
     let mut best_id: Option<String> = None;
@@ -659,7 +501,7 @@ fn find_active_audio_device(
             continue;
         }
         let Ok(id) = dev.get_id() else { continue };
-        if id == current_id {
+        if id == current_id || skip_id == Some(id.as_str()) {
             continue;
         }
         let Ok(meter) = dev.get_audiometerinformation() else {
@@ -853,6 +695,10 @@ fn capture_session(
         *active = chosen_name.clone();
     }
     {
+        let mut cap_id = state.active_capture_device_id.blocking_write();
+        *cap_id = chosen_id.clone();
+    }
+    {
         let mut fmt_str = state.active_audio_format.blocking_write();
         *fmt_str = mode_label.clone();
     }
@@ -879,8 +725,6 @@ fn capture_session(
     let mut last_meter_decay = Instant::now();
     let mut last_vol_poll = Instant::now();
     let mut discontinuity_seen = false;
-    let mut dither_rng: u32 = 0x9E37_79B9;
-    let mut adpcm_state = StereoAdpcmState::default();
 
     let mut ep_vol_dev_id = startup_default_id.clone();
     let mut ep_vol = enumerator
@@ -999,17 +843,7 @@ fn capture_session(
             stream_time_ms = Some(ts);
 
             *seq = seq.wrapping_add(1);
-            let quality = state.get_audio_quality();
-            let pkt = encode_aud2_packet_quality(
-                *seq,
-                ts,
-                out_rate,
-                flags,
-                quality,
-                &chunk_buf,
-                &mut dither_rng,
-                &mut adpcm_state,
-            );
+            let pkt = encode_aud2_packet(*seq, ts, out_rate, flags, &chunk_buf);
             let _ = state.audio_tx.send(pkt);
             last_emit_wall = Instant::now();
             emitted = true;
@@ -1039,17 +873,7 @@ fn capture_session(
             stream_time_ms = Some(ts);
 
             *seq = seq.wrapping_add(1);
-            let quality = state.get_audio_quality();
-            let pkt = encode_aud2_packet_quality(
-                *seq,
-                ts,
-                out_rate,
-                flags,
-                quality,
-                &chunk_buf,
-                &mut dither_rng,
-                &mut adpcm_state,
-            );
+            let pkt = encode_aud2_packet(*seq, ts, out_rate, flags, &chunk_buf);
             let _ = state.audio_tx.send(pkt);
             last_emit_wall = Instant::now();
         } else if !emitted && last_meter_decay.elapsed() >= Duration::from_millis(80) {
@@ -1085,9 +909,13 @@ fn capture_session(
                 if active_tone == TestToneMode::None
                     && last_sound_wall.elapsed() >= Duration::from_millis(450)
                 {
-                    if let Some(active_id) =
-                        find_active_audio_device(&enumerator, &chosen_id, &cur_def_id)
-                    {
+                    let mic_skip = state.active_mic_device_id.blocking_read().clone();
+                    if let Some(active_id) = find_active_audio_device(
+                        &enumerator,
+                        &chosen_id,
+                        &cur_def_id,
+                        mic_skip.as_deref(),
+                    ) {
                         let _ = audio_client.stop_stream();
                         return Ok(Some(active_id));
                     }
@@ -1243,137 +1071,6 @@ mod tests {
         for i in 1..480 {
             let delta = (buf[i * 2] - buf[(i - 1) * 2]).abs();
             assert!(delta < 0.005, "step delta {} too large", delta);
-        }
-    }
-
-    fn ima_decode_sample(nibble: u8, pred: &mut i32, index: &mut i32) -> i16 {
-        let step = IMA_STEP_TABLE[*index as usize];
-        let mut vpdiff = step >> 3;
-        if (nibble & 4) != 0 {
-            vpdiff += step;
-        }
-        if (nibble & 2) != 0 {
-            vpdiff += step >> 1;
-        }
-        if (nibble & 1) != 0 {
-            vpdiff += step >> 2;
-        }
-        if (nibble & 8) != 0 {
-            *pred -= vpdiff;
-        } else {
-            *pred += vpdiff;
-        }
-        *pred = (*pred).clamp(-32768, 32767);
-        *index = (*index + IMA_INDEX_TABLE[(nibble & 0x0f) as usize]).clamp(0, 88);
-        *pred as i16
-    }
-
-    fn decode_aud2_payload_for_test(pkt: &[u8]) -> (u8, Vec<f32>) {
-        let flags = u16::from_le_bytes(pkt[22..24].try_into().unwrap());
-        let codec_id = ((flags >> 8) & 0x03) as u8;
-        let payload = &pkt[24..];
-        let mut out = Vec::new();
-        match codec_id {
-            0 => {
-                for c in payload.chunks_exact(4) {
-                    out.push(f32::from_le_bytes(c.try_into().unwrap()));
-                }
-            }
-            1 => {
-                for c in payload.chunks_exact(3) {
-                    let raw = ((c[0] as i32) << 8) | ((c[1] as i32) << 16) | ((c[2] as i32) << 24);
-                    out.push((raw >> 8) as f32 / 8_388_608.0);
-                }
-            }
-            2 => {
-                for c in payload.chunks_exact(2) {
-                    out.push(i16::from_le_bytes(c.try_into().unwrap()) as f32 / 32768.0);
-                }
-            }
-            3 => {
-                let mut pred_l = i16::from_le_bytes(payload[0..2].try_into().unwrap()) as i32;
-                let mut idx_l = (payload[2] as i32).clamp(0, 88);
-                let mut pred_r = i16::from_le_bytes(payload[4..6].try_into().unwrap()) as i32;
-                let mut idx_r = (payload[6] as i32).clamp(0, 88);
-                out.push(pred_l as f32 / 32768.0);
-                out.push(pred_r as f32 / 32768.0);
-                for &b in &payload[8..] {
-                    let nl = b & 0x0f;
-                    let nr = (b >> 4) & 0x0f;
-                    out.push(ima_decode_sample(nl, &mut pred_l, &mut idx_l) as f32 / 32768.0);
-                    out.push(ima_decode_sample(nr, &mut pred_r, &mut idx_r) as f32 / 32768.0);
-                }
-            }
-            _ => panic!("unknown codec {}", codec_id),
-        }
-        (codec_id, out)
-    }
-
-    #[test]
-    fn aud2_all_codecs_roundtrip() {
-        let frames = 480usize;
-        let mut src = Vec::with_capacity(frames * 2);
-        for i in 0..frames {
-            let t = i as f64 / 48_000.0;
-            src.push(((2.0 * PI * 1000.0 * t).sin() * 0.6) as f32);
-            src.push(((2.0 * PI * 1000.0 * t).cos() * 0.6) as f32);
-        }
-
-        let cases = [
-            (AudioQuality::F32, 0u8, frames * 8, 120.0f64),
-            (AudioQuality::Pcm24, 1u8, frames * 6, 115.0f64),
-            (AudioQuality::Pcm16, 2u8, frames * 4, 80.0f64),
-            (AudioQuality::Adpcm, 3u8, 8 + (frames - 1), 32.0f64),
-        ];
-
-        for (quality, expected_id, expected_payload_len, min_snr_db) in cases {
-            let mut rng = 0x1234_5678u32;
-            let mut adpcm = StereoAdpcmState::default();
-            // Warm up 1 block so adaptive ADPCM step index tracks the 1 kHz sine slope
-            let _ = encode_aud2_packet_quality(
-                9,
-                490.0,
-                48_000,
-                FLAG_STREAM_RESUME,
-                quality,
-                &src,
-                &mut rng,
-                &mut adpcm,
-            );
-            let pkt = encode_aud2_packet_quality(
-                10,
-                500.0,
-                48_000,
-                0,
-                quality,
-                &src,
-                &mut rng,
-                &mut adpcm,
-            );
-            assert_eq!(pkt.len() - PACKET_HEADER_BYTES, expected_payload_len);
-            let (codec_id, dec) = decode_aud2_payload_for_test(&pkt);
-            assert_eq!(codec_id, expected_id);
-            assert_eq!(dec.len(), src.len());
-
-            let mut sig_pow = 0.0f64;
-            let mut err_pow = 0.0f64;
-            for (a, b) in src.iter().zip(dec.iter()) {
-                sig_pow += (*a as f64) * (*a as f64);
-                let d = (*a as f64) - (*b as f64);
-                err_pow += d * d;
-            }
-            let snr_db = if err_pow < 1e-18 {
-                140.0
-            } else {
-                10.0 * (sig_pow / err_pow).log10()
-            };
-            assert!(
-                snr_db >= min_snr_db,
-                "quality={:?} snr_db={} < {}",
-                quality,
-                snr_db,
-                min_snr_db
-            );
         }
     }
 }

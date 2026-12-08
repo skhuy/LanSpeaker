@@ -351,6 +351,40 @@
       font-family: var(--mono); font-size: 11px;
       background: #17171b; padding: 1px 6px; border-radius: 4px; color: #e4e4e7;
     }
+
+    .qr-tabs {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%;
+    }
+    .qr-tab {
+      padding: 7px 6px; border-radius: 7px; border: 1px solid var(--hairline);
+      background: var(--well); color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .qr-tab.active {
+      background: rgba(255, 90, 31, 0.16); color: #ffb296; border-color: rgba(255, 90, 31, 0.55);
+    }
+    .qr-note {
+      font-size: 11px; color: var(--dim); line-height: 1.45; text-align: center;
+    }
+    .mic-ctrl-grid { display: flex; flex-direction: column; gap: 9px; }
+    .mic-btn-row { display: flex; gap: 6px; }
+    .mic-btn-row .sw { flex: 1; padding: 8px 10px; font-size: 12px; font-weight: 700; }
+    .mic-btn-row .sw.mic-on {
+      background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.65); color: #fcd34d;
+    }
+    .mic-warn {
+      display: none; padding: 8px 10px; border-radius: 8px;
+      background: rgba(255, 59, 48, 0.12); border: 1px solid rgba(255, 59, 48, 0.45);
+      font-size: 11px; color: #fca5a5; line-height: 1.45;
+    }
+    .dev-badges { display: inline-flex; align-items: center; gap: 6px; }
+    .mic-pill {
+      display: none; align-items: center; gap: 4px;
+      font-family: var(--mono); font-size: 10px; font-weight: 700;
+      padding: 3px 7px; border-radius: 999px;
+      background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.55);
+      color: #fcd34d;
+    }
+    .mic-pill.on { display: inline-flex; }
   </style>
 </head>
 <body>
@@ -364,6 +398,7 @@
       </div>
     </div>
     <div class="top-right">
+      <div class="led-pill" style="color:#d4d4d8;">32-BIT FLOAT 原声无损</div>
       <label class="sys-vol-pill" title="勾选后同步响应 Windows 右下角音量与静音按键">
         <input type="checkbox" id="followSysVolChk" checked>
         <span>系统音量联动</span>
@@ -382,28 +417,48 @@
       <section class="module">
         <div class="mod-head">
           <span class="mod-title">手机 / 平板扫码直连</span>
-          <span class="mod-readout">HTTP LAN</span>
+          <span class="mod-readout" id="qrBadge">HTTP LAN</span>
         </div>
         <div class="qr-well">
+          <div class="qr-tabs" id="qrTabs">
+            <button class="qr-tab active" data-qr="http">音响模式 (HTTP)</button>
+            <button class="qr-tab" data-qr="https">麦克风+音响 (HTTPS)</button>
+          </div>
           <div class="qr-plate" id="qrSvg"></div>
           <div class="url-bar">
             <code id="primaryUrl">http://...</code>
             <button class="hw-btn" id="copyBtn">复制</button>
           </div>
+          <div class="qr-note" id="qrNote">纯音响推荐 HTTP 免证书直连；需使用手机麦克风请切到 HTTPS。</div>
           <div class="extra-urls" id="extraUrls"></div>
         </div>
       </section>
 
       <section class="module">
         <div class="mod-head">
-          <span class="mod-title">音质与码率平衡</span>
-          <span class="mod-readout" id="qualityBadge">16-BIT CD</span>
+          <span class="mod-title">无线麦克风接收</span>
+          <span class="mod-readout" id="micStatusBadge">STANDBY</span>
         </div>
-        <div class="switch-grid-2" id="qualityGroup">
-          <button class="sw" data-q="f32">母带 32-bit<small>3.1 Mbps 浮点</small></button>
-          <button class="sw" data-q="pcm24">高解析 24-bit<small>2.3 Mbps 无损</small></button>
-          <button class="sw" data-q="pcm16">CD 无损 16-bit<small>1.5 Mbps 推荐</small></button>
-          <button class="sw" data-q="adpcm">极速省流 ADPCM<small>384 kbps 极稳</small></button>
+        <div class="mic-ctrl-grid">
+          <div class="mic-btn-row">
+            <button class="sw" id="micEnableBtn">启用无线麦克风</button>
+            <button class="hw-btn" id="micMasterMuteBtn">全麦静音</button>
+          </div>
+          <select class="hw-select" id="micDevSelect"></select>
+          <div class="ctrl-row">
+            <span class="ctrl-lbl">总麦</span>
+            <input type="range" class="fader" id="micMasterGain" min="0" max="200" value="100">
+            <span class="ctrl-val" id="micMasterGainVal">100%</span>
+          </div>
+          <div class="vu-panel" style="padding:8px 10px;">
+            <div class="vu-row">
+              <span class="vu-ch" style="width:24px;">MIC</span>
+              <div class="vu-segs" id="vuMic"></div>
+            </div>
+          </div>
+          <div class="mic-warn" id="micLoopWarn">
+            注意：当前麦克风输出与电脑音频采集为同一设备，可能产生自激啸叫。建议在下拉框中选择 VB-Cable 或 Voicemeeter 虚拟声卡作为麦克风输出。
+          </div>
         </div>
       </section>
 
@@ -479,16 +534,22 @@
 <script>
 (() => {
   const SEGS = 24;
-  const Q_LABELS = { f32: '32-BIT FLOAT', pcm24: '24-BIT PCM', pcm16: '16-BIT CD', adpcm: 'ADPCM 384K' };
 
   let latestSnapshot = null;
-  let primaryUrl = '';
+  let infoData = null;
+  let qrMode = 'http';
+  let currentQrUrl = '';
   const deviceCards = new Map();
 
-  let targetPeakL = 0, targetPeakR = 0;
-  let dispL = 0, dispR = 0, holdL = 0, holdR = 0, holdTickL = 0, holdTickR = 0;
+  let targetPeakL = 0, targetPeakR = 0, targetPeakMic = 0;
+  let dispL = 0, dispR = 0, dispMic = 0;
+  let holdL = 0, holdR = 0, holdMic = 0;
+  let holdTickL = 0, holdTickR = 0, holdTickMic = 0;
 
   const qrSvg = document.getElementById('qrSvg');
+  const qrBadge = document.getElementById('qrBadge');
+  const qrTabs = document.getElementById('qrTabs');
+  const qrNote = document.getElementById('qrNote');
   const primaryUrlEl = document.getElementById('primaryUrl');
   const extraUrlsEl = document.getElementById('extraUrls');
   const copyBtn = document.getElementById('copyBtn');
@@ -501,8 +562,13 @@
   const latValEl = document.getElementById('latVal');
   const latSlider = document.getElementById('latSlider');
   const latPresets = document.getElementById('latPresets');
-  const qualityGroup = document.getElementById('qualityGroup');
-  const qualityBadge = document.getElementById('qualityBadge');
+  const micStatusBadge = document.getElementById('micStatusBadge');
+  const micEnableBtn = document.getElementById('micEnableBtn');
+  const micMasterMuteBtn = document.getElementById('micMasterMuteBtn');
+  const micDevSelect = document.getElementById('micDevSelect');
+  const micMasterGain = document.getElementById('micMasterGain');
+  const micMasterGainVal = document.getElementById('micMasterGainVal');
+  const micLoopWarn = document.getElementById('micLoopWarn');
   const toneGroup = document.getElementById('toneGroup');
   const devicesGrid = document.getElementById('devicesGrid');
   const peakDbEl = document.getElementById('peakDb');
@@ -519,6 +585,7 @@
   }
   const segsL = buildVu(document.getElementById('vuL'));
   const segsR = buildVu(document.getElementById('vuR'));
+  const segsMic = buildVu(document.getElementById('vuMic'));
 
   function drawVuRow(segs, level, holdIdx) {
     const lit = Math.round(Math.min(1, Math.pow(level, 0.55)) * SEGS);
@@ -537,9 +604,11 @@
   function animateVu() {
     dispL = targetPeakL > dispL ? targetPeakL : dispL * 0.84;
     dispR = targetPeakR > dispR ? targetPeakR : dispR * 0.84;
+    dispMic = targetPeakMic > dispMic ? targetPeakMic : dispMic * 0.82;
 
     const idxL = Math.round(Math.min(1, Math.pow(dispL, 0.55)) * SEGS);
     const idxR = Math.round(Math.min(1, Math.pow(dispR, 0.55)) * SEGS);
+    const idxM = Math.round(Math.min(1, Math.pow(dispMic, 0.55)) * SEGS);
 
     if (idxL >= holdL) { holdL = idxL; holdTickL = 22; }
     else if (holdTickL > 0) { holdTickL--; }
@@ -549,8 +618,13 @@
     else if (holdTickR > 0) { holdTickR--; }
     else if (holdR > 0) { holdR--; }
 
+    if (idxM >= holdMic) { holdMic = idxM; holdTickMic = 20; }
+    else if (holdTickMic > 0) { holdTickMic--; }
+    else if (holdMic > 0) { holdMic--; }
+
     drawVuRow(segsL, dispL, holdL);
     drawVuRow(segsR, dispR, holdR);
+    drawVuRow(segsMic, dispMic, holdMic);
 
     const mx = Math.max(dispL, dispR);
     peakDbEl.textContent = mx > 0.0005 ? (20 * Math.log10(mx)).toFixed(1) + ' dBFS' : '-∞ dBFS';
@@ -570,10 +644,32 @@
     }
   }
 
+  function renderQrPanel() {
+    if (!infoData) return;
+    const isHttps = qrMode === 'https' && infoData.https_url;
+    currentQrUrl = isHttps ? infoData.https_url : infoData.primary_url;
+    primaryUrlEl.textContent = currentQrUrl;
+    qrSvg.innerHTML = isHttps ? infoData.https_qr_svg : infoData.qr_svg;
+    qrBadge.textContent = isHttps ? 'HTTPS MIC' : 'HTTP LAN';
+    qrNote.textContent = isHttps
+      ? '自签名 HTTPS 供手机浏览器调用麦克风；首次打开如提示风险，点“高级 → 继续访问”即可。'
+      : '纯音响推荐 HTTP 免证书直连；需使用手机麦克风请切到 HTTPS。';
+    qrTabs.querySelectorAll('button[data-qr]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.qr === qrMode);
+    });
+  }
+
+  qrTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-qr]');
+    if (!btn) return;
+    qrMode = btn.dataset.qr;
+    renderQrPanel();
+  });
+
   copyBtn.addEventListener('click', async () => {
-    if (!primaryUrl) return;
+    if (!currentQrUrl) return;
     try {
-      await navigator.clipboard.writeText(primaryUrl);
+      await navigator.clipboard.writeText(currentQrUrl);
       copyBtn.textContent = '已复制';
       setTimeout(() => copyBtn.textContent = '复制', 1200);
     } catch (_) {}
@@ -600,10 +696,26 @@
     postJson('/api/global', { global_latency_ms: Number(btn.dataset.lat) });
   });
 
-  qualityGroup.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-q]');
-    if (!btn) return;
-    postJson('/api/global', { audio_quality: btn.dataset.q });
+  micEnableBtn.addEventListener('click', () => {
+    postJson('/api/global', { mic_enabled: !(latestSnapshot?.mic_enabled) });
+  });
+
+  micMasterMuteBtn.addEventListener('click', () => {
+    postJson('/api/global', { mic_muted: !(latestSnapshot?.mic_muted) });
+  });
+
+  micDevSelect.addEventListener('change', () => {
+    postJson('/api/global', { mic_output_device_id: micDevSelect.value });
+  });
+
+  micMasterGain.addEventListener('input', () => {
+    micMasterGainVal.textContent = micMasterGain.value + '%';
+  });
+  micMasterGain.addEventListener('change', () => {
+    postJson('/api/global', {
+      mic_master_gain: Number(micMasterGain.value) / 100.0,
+      mic_muted: false
+    });
   });
 
   toneGroup.addEventListener('click', (e) => {
@@ -619,7 +731,10 @@
     el.innerHTML = `
       <div class="dev-head">
         <input class="dev-name-input" type="text" maxlength="40" title="点击修改设备名称">
-        <span class="dev-state"><span class="s-dot"></span><span class="s-txt"></span></span>
+        <div class="dev-badges">
+          <span class="mic-pill">MIC</span>
+          <span class="dev-state"><span class="s-dot"></span><span class="s-txt"></span></span>
+        </div>
       </div>
       <div class="ch-bank">
         <button data-ch="stereo">立体声</button>
@@ -642,6 +757,12 @@
           <button data-delta="1">+1</button>
           <button data-delta="5">+5</button>
         </div>
+      </div>
+      <div class="ctrl-row" style="padding-top:6px;border-top:1px solid var(--hairline);">
+        <span class="ctrl-lbl">麦克</span>
+        <input type="range" class="fader mic-gain-slider" min="0" max="200" value="100">
+        <span class="ctrl-val mic-gain-val">100%</span>
+        <button class="hw-btn mic-mute-btn">麦静音</button>
       </div>
       <div class="tele-bar">
         <span class="st-ip"></span>
@@ -694,6 +815,23 @@
       postJson(`/api/devices/${encodeURIComponent(c.id)}`, { offset_ms: nextOff });
     });
 
+    const micSlider = el.querySelector('.mic-gain-slider');
+    const micVal = el.querySelector('.mic-gain-val');
+    micSlider.addEventListener('input', () => {
+      micVal.textContent = micSlider.value + '%';
+    });
+    micSlider.addEventListener('change', () => {
+      postJson(`/api/devices/${encodeURIComponent(c.id)}`, {
+        mic_gain: Number(micSlider.value) / 100.0,
+        mic_muted: false
+      });
+    });
+
+    el.querySelector('.mic-mute-btn').addEventListener('click', () => {
+      const cur = latestSnapshot?.clients?.find(x => x.id === c.id);
+      postJson(`/api/devices/${encodeURIComponent(c.id)}`, { mic_muted: !(cur?.mic_muted) });
+    });
+
     return el;
   }
 
@@ -702,6 +840,9 @@
     if (document.activeElement !== nameInput) {
       nameInput.value = c.name;
     }
+
+    const micPill = el.querySelector('.mic-pill');
+    micPill.className = 'mic-pill' + (c.mic_active ? ' on' : '');
 
     const badge = el.querySelector('.dev-state');
     badge.className = 'dev-state' + (c.playing ? ' playing' : '');
@@ -728,6 +869,18 @@
     const offRounded = Math.round(c.offset_ms);
     offBtn.textContent = `${offRounded >= 0 ? '+' : ''}${offRounded} ms`;
 
+    const micSlider = el.querySelector('.mic-gain-slider');
+    const micVal = el.querySelector('.mic-gain-val');
+    if (document.activeElement !== micSlider) {
+      const mpct = Math.round((c.mic_gain ?? 1.0) * 100);
+      micSlider.value = mpct;
+      micVal.textContent = mpct + '%';
+    }
+    const micMuteBtn = el.querySelector('.mic-mute-btn');
+    micMuteBtn.textContent = c.mic_muted ? '麦已静音' : '麦静音';
+    micMuteBtn.style.borderColor = c.mic_muted ? 'rgba(245,158,11,0.7)' : '';
+    micMuteBtn.style.color = c.mic_muted ? '#fcd34d' : '';
+
     el.querySelector('.st-ip').textContent = c.ip;
     el.querySelector('.st-net').textContent = `RTT ${c.rtt_ms.toFixed(1)}ms`;
     el.querySelector('.st-buf').textContent = `BUF ${c.buffer_ms.toFixed(0)}ms · DROP ${c.underruns}`;
@@ -740,6 +893,7 @@
 
     targetPeakL = snap.peak_l || 0;
     targetPeakR = snap.peak_r || 0;
+    targetPeakMic = snap.mic_peak || 0;
 
     if (typeof snap.follow_system_volume === 'boolean') {
       followSysVolChk.checked = snap.follow_system_volume;
@@ -761,11 +915,41 @@
       btn.classList.toggle('active', Number(btn.dataset.lat) === snap.global_latency_ms);
     });
 
-    const curQ = snap.audio_quality || 'pcm16';
-    qualityBadge.textContent = Q_LABELS[curQ] || curQ.toUpperCase();
-    qualityGroup.querySelectorAll('button').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.q === curQ);
-    });
+    const anyMicActive = snap.clients.some(c => c.mic_active);
+    micEnableBtn.classList.toggle('mic-on', !!snap.mic_enabled);
+    micEnableBtn.textContent = snap.mic_enabled ? '无线麦克风: 已开启' : '启用无线麦克风';
+    micMasterMuteBtn.textContent = snap.mic_muted ? '全麦已静音' : '全麦静音';
+    micMasterMuteBtn.style.borderColor = snap.mic_muted ? 'rgba(255,90,31,0.7)' : '';
+    micMasterMuteBtn.style.color = snap.mic_muted ? '#ff9975' : '';
+    if (!snap.mic_enabled) {
+      micStatusBadge.textContent = 'DISABLED';
+    } else if (snap.mic_muted) {
+      micStatusBadge.textContent = 'MUTED';
+    } else if (anyMicActive) {
+      micStatusBadge.textContent = 'RECEIVING';
+    } else {
+      micStatusBadge.textContent = 'STANDBY';
+    }
+    if (document.activeElement !== micMasterGain) {
+      const mg = Math.round((snap.mic_master_gain ?? 1.0) * 100);
+      micMasterGain.value = mg;
+      micMasterGainVal.textContent = mg + '%';
+    }
+    const micDevKey = snap.available_devices.map(d => d.id).join('|') + '::' + (snap.mic_output_device_id || '') + '::' + (snap.active_mic_device_id || '');
+    if (micDevSelect.dataset.key !== micDevKey && document.activeElement !== micDevSelect) {
+      micDevSelect.dataset.key = micDevKey;
+      micDevSelect.innerHTML = '<option value="">自动选择虚拟麦 (VB-Cable / Voicemeeter，防回声)</option>';
+      for (const d of snap.available_devices) {
+        const opt = document.createElement('option');
+        opt.value = d.id;
+        const isVirt = /voicemeeter|cable/i.test(d.name);
+        opt.textContent = d.name + (isVirt ? ' (虚拟麦推荐)' : '');
+        if (snap.mic_output_device_id === d.id) opt.selected = true;
+        micDevSelect.appendChild(opt);
+      }
+    }
+    const hasLoopRisk = !!(snap.mic_enabled && snap.active_mic_device_id && snap.active_mic_device_id === snap.active_capture_device_id);
+    micLoopWarn.style.display = hasLoopRisk ? 'block' : 'none';
 
     toneGroup.querySelectorAll('button').forEach(btn => {
       const t = btn.dataset.tone;
@@ -820,9 +1004,8 @@
     try {
       const res = await fetch('/api/info');
       const info = await res.json();
-      primaryUrl = info.primary_url;
-      primaryUrlEl.textContent = primaryUrl;
-      qrSvg.innerHTML = info.qr_svg;
+      infoData = info;
+      renderQrPanel();
       if (info.urls && info.urls.length > 1) {
         extraUrlsEl.textContent = '备用网卡: ' + info.urls.slice(1).join(' | ');
       }

@@ -216,6 +216,38 @@
     .metric .val { font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
     .metric .lbl { font-size: 10px; color: var(--dim); margin-top: 2px; }
 
+    .mic-row { display: flex; align-items: center; gap: 10px; }
+    .mic-btn {
+      flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px 14px; border-radius: 10px;
+      border: 1px solid var(--hairline); background: var(--well);
+      color: var(--text); font-size: 13px; font-weight: 700; cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .mic-btn .m-led {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: #484850; box-shadow: inset 0 1px 2px rgba(0,0,0,0.8);
+    }
+    .mic-btn.active {
+      background: rgba(255, 176, 32, 0.16);
+      border-color: rgba(255, 176, 32, 0.72);
+      color: #ffd37a;
+    }
+    .mic-btn.active .m-led {
+      background: #ffb020;
+      box-shadow: 0 0 10px rgba(255, 176, 32, 0.85);
+    }
+    .https-notice {
+      display: none; flex-direction: column; gap: 8px;
+      margin-top: 10px; padding: 10px; border-radius: 10px;
+      background: rgba(255, 90, 31, 0.1); border: 1px solid rgba(255, 90, 31, 0.35);
+      font-size: 11px; color: #ffd4c4; line-height: 1.45;
+    }
+    .https-btn {
+      padding: 8px 10px; border-radius: 8px; border: 1px solid var(--accent);
+      background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+
     .tip {
       font-size: 11px; color: var(--dim); text-align: center; line-height: 1.5;
       margin-top: auto; padding-top: 4px;
@@ -268,6 +300,26 @@
       <button class="mute-btn" id="muteBtn">声音</button>
       <input type="range" class="fader" id="volRange" min="0" max="150" value="100">
       <span id="volText" style="min-width:42px;text-align:right;font-family:var(--mono);font-size:12px;font-weight:700;">100%</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span>无线麦克风</span>
+      <span id="micBadge">READY</span>
+    </div>
+    <div class="mic-row">
+      <button class="mic-btn" id="micBtn">
+        <span class="m-led"></span>
+        <span id="micBtnTxt">开启麦克风</span>
+      </button>
+      <button class="mute-btn" id="micAecBtn" title="关闭可获取无修饰原声，开启可防啸叫">防啸叫: 开</button>
+    </div>
+    <div class="meter-well" style="margin-top:10px;"><div class="meter-fill" id="micMeterFill"></div></div>
+    <div class="sub-hint" id="micHint" style="text-align:left;margin-top:6px;">将本设备实时作为电脑无线麦克风</div>
+    <div class="https-notice" id="httpsNotice">
+      <span>浏览器要求 HTTPS 安全连接才允许调用麦克风。点击下方按钮一键切换（若提示证书风险，点“高级 → 继续访问”即可）。</span>
+      <button class="https-btn" id="goHttpsBtn">切换到 HTTPS 以启用麦克风</button>
     </div>
   </div>
 
@@ -620,92 +672,8 @@
   let pingTimer = null;
 
   let streamSampleRate = 48000;
-  let streamCodecId = -1;
   let currentBufferMs = 0;
-  const CODEC_LABELS = [
-    '32-bit 母带 (3.1M)',
-    '24-bit 无损 (2.3M)',
-    '16-bit CD无损 (1.5M)',
-    'IMA-ADPCM (384K)'
-  ];
-  const IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
-  const IMA_STEP = [
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
-    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
-    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
-    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
-    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
-  ];
-
-  function decodeAud2Payload(arrayBuf, view, codecId) {
-    if (codecId === 0) {
-      return new Float32Array(arrayBuf, 24);
-    }
-    if (codecId === 1) {
-      const n = Math.floor((arrayBuf.byteLength - 24) / 3);
-      const out = new Float32Array(n);
-      const bytes = new Uint8Array(arrayBuf, 24);
-      for (let i = 0; i < n; i++) {
-        const off = i * 3;
-        let v = bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16);
-        if (v & 0x800000) v |= ~0xffffff;
-        out[i] = v / 8388608.0;
-      }
-      return out;
-    }
-    if (codecId === 2) {
-      const n = Math.floor((arrayBuf.byteLength - 24) / 2);
-      const out = new Float32Array(n);
-      for (let i = 0; i < n; i++) {
-        out[i] = view.getInt16(24 + i * 2, true) / 32768.0;
-      }
-      return out;
-    }
-    if (codecId === 3) {
-      if (arrayBuf.byteLength < 32) return null;
-      let predL = view.getInt16(24, true);
-      let idxL = Math.min(88, Math.max(0, view.getUint8(26)));
-      let predR = view.getInt16(28, true);
-      let idxR = Math.min(88, Math.max(0, view.getUint8(30)));
-      const nBytes = arrayBuf.byteLength - 32;
-      const out = new Float32Array((1 + nBytes) * 2);
-      out[0] = predL / 32768.0;
-      out[1] = predR / 32768.0;
-      for (let i = 0; i < nBytes; i++) {
-        const b = view.getUint8(32 + i);
-        const nl = b & 0x0f;
-        let step = IMA_STEP[idxL];
-        let diff = step >> 3;
-        if (nl & 4) diff += step;
-        if (nl & 2) diff += step >> 1;
-        if (nl & 1) diff += step >> 2;
-        predL += (nl & 8) ? -diff : diff;
-        if (predL > 32767) predL = 32767;
-        else if (predL < -32768) predL = -32768;
-        idxL += IMA_INDEX[nl];
-        if (idxL < 0) idxL = 0;
-        else if (idxL > 88) idxL = 88;
-
-        const nr = (b >> 4) & 0x0f;
-        step = IMA_STEP[idxR];
-        diff = step >> 3;
-        if (nr & 4) diff += step;
-        if (nr & 2) diff += step >> 1;
-        if (nr & 1) diff += step >> 2;
-        predR += (nr & 8) ? -diff : diff;
-        if (predR > 32767) predR = 32767;
-        else if (predR < -32768) predR = -32768;
-        idxR += IMA_INDEX[nr];
-        if (idxR < 0) idxR = 0;
-        else if (idxR > 88) idxR = 88;
-
-        out[(i + 1) * 2] = predL / 32768.0;
-        out[(i + 1) * 2 + 1] = predR / 32768.0;
-      }
-      return out;
-    }
-    return null;
-  }
+  let httpsPort = 8766;
 
   let currentDriftMs = 0;
   let underruns = 0;
@@ -729,6 +697,14 @@
   const mRtt = document.getElementById('mRtt');
   const mBuf = document.getElementById('mBuf');
   const mUnderrun = document.getElementById('mUnderrun');
+  const micBadge = document.getElementById('micBadge');
+  const micBtn = document.getElementById('micBtn');
+  const micBtnTxt = document.getElementById('micBtnTxt');
+  const micAecBtn = document.getElementById('micAecBtn');
+  const micMeterFill = document.getElementById('micMeterFill');
+  const micHint = document.getElementById('micHint');
+  const httpsNotice = document.getElementById('httpsNotice');
+  const goHttpsBtn = document.getElementById('goHttpsBtn');
 
   function desiredFramesFor(sr) {
     const minSafeMs = workletNode ? 25 : 45;
@@ -872,8 +848,7 @@
         isPlaying = true;
         powerBtn.classList.add('active');
         powerTxt.textContent = '运行中';
-        const cLabel = CODEC_LABELS[streamCodecId] || 'PCM';
-        fmtTag.textContent = `${streamSampleRate} Hz · ${cLabel} · ${engineLabel}`;
+        fmtTag.textContent = `${streamSampleRate} Hz · 32-bit Float 原声 · ${engineLabel}`;
         subHint.textContent = `目标延迟 ${globalLatencyMs} ms · 自动时钟同步中`;
         sendStats();
       } catch (e) {
@@ -977,15 +952,13 @@
     const flags = view.getUint16(22, true);
     if (channels !== 2 || sampleRate <= 0) return;
 
-    const codecId = (flags >> 8) & 0x03;
-    if (streamSampleRate !== sampleRate || streamCodecId !== codecId) {
+    if (streamSampleRate !== sampleRate) {
       streamSampleRate = sampleRate;
-      streamCodecId = codecId;
-      const cLabel = CODEC_LABELS[codecId] || 'PCM';
-      fmtTag.textContent = `${streamSampleRate} Hz · ${cLabel} · ${engineLabel}`;
+      fmtTag.textContent = `${streamSampleRate} Hz · 32-bit Float 原声 · ${engineLabel}`;
     }
 
-    const pcmSamples = decodeAud2Payload(arrayBuf, view, codecId);
+    if (arrayBuf.byteLength < 24 + 8) return;
+    const pcmSamples = new Float32Array(arrayBuf, 24);
     if (!pcmSamples || pcmSamples.length < 2) return;
 
     let peak = 0;
@@ -1049,6 +1022,172 @@
     }, delay);
   }
 
+  let micActive = false;
+  let micSeq = 0;
+  let micStream = null;
+  let micCtx = null;
+  let micSource = null;
+  let micNode = null;
+  let micSilenceGain = null;
+  let micPeak = 0;
+  let micAec = true;
+
+  if (!window.isSecureContext && location.protocol !== 'https:') {
+    httpsNotice.style.display = 'flex';
+  }
+  goHttpsBtn.addEventListener('click', () => {
+    location.href = `https://${location.hostname}:${httpsPort}/`;
+  });
+
+  function notifyMicState(active) {
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'mic_state', active: !!active }));
+    }
+  }
+
+  function sendMicFrame(monoFloat32, sampleRate) {
+    if (!micActive || !monoFloat32 || monoFloat32.length === 0) return;
+    let peak = 0;
+    for (let i = 0; i < monoFloat32.length; i += 4) {
+      const a = Math.abs(monoFloat32[i]);
+      if (a > peak) peak = a;
+    }
+    micPeak = Math.max(micPeak * 0.65, peak);
+
+    if (!ws || ws.readyState !== 1) return;
+    const buf = new ArrayBuffer(16 + monoFloat32.length * 4);
+    const view = new DataView(buf);
+    view.setUint8(0, 0x4d); // M
+    view.setUint8(1, 0x49); // I
+    view.setUint8(2, 0x43); // C
+    view.setUint8(3, 0x31); // 1
+    view.setUint32(4, micSeq >>> 0, true);
+    micSeq = (micSeq + 1) >>> 0;
+    view.setUint32(8, sampleRate >>> 0, true);
+    view.setUint16(12, 1, true);
+    view.setUint16(14, 0, true);
+    new Float32Array(buf, 16).set(monoFloat32);
+    ws.send(buf);
+  }
+
+  async function stopMic() {
+    micActive = false;
+    notifyMicState(false);
+    if (micNode) {
+      try { micNode.disconnect(); } catch (_) {}
+      micNode = null;
+    }
+    if (micSource) {
+      try { micSource.disconnect(); } catch (_) {}
+      micSource = null;
+    }
+    if (micSilenceGain) {
+      try { micSilenceGain.disconnect(); } catch (_) {}
+      micSilenceGain = null;
+    }
+    if (micStream) {
+      micStream.getTracks().forEach(t => t.stop());
+      micStream = null;
+    }
+    if (micCtx) {
+      try { await micCtx.close(); } catch (_) {}
+      micCtx = null;
+    }
+    if ('audioSession' in navigator && isPlaying) {
+      try { navigator.audioSession.type = 'playback'; } catch (_) {}
+    }
+    micBtn.classList.remove('active');
+    micBtnTxt.textContent = '开启麦克风';
+    micBadge.textContent = 'READY';
+    micHint.textContent = '将本设备实时作为电脑无线麦克风';
+  }
+
+  async function startMic() {
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      httpsNotice.style.display = 'flex';
+      micHint.textContent = '当前 HTTP 连接被浏览器限制调用麦克风，请点击下方切换到 HTTPS';
+      return;
+    }
+    try {
+      if ('audioSession' in navigator) {
+        try { navigator.audioSession.type = 'play-and-record'; } catch (_) {}
+      }
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: micAec,
+          noiseSuppression: micAec,
+          autoGainControl: false,
+          channelCount: 1
+        }
+      });
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      try {
+        micCtx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
+      } catch (_) {
+        micCtx = new AudioCtx({ latencyHint: 'interactive' });
+      }
+      await micCtx.resume();
+
+      micSource = micCtx.createMediaStreamSource(micStream);
+      micSilenceGain = micCtx.createGain();
+      micSilenceGain.gain.value = 0;
+
+      let micEngine = 'ScriptProcessor';
+      if (micCtx.audioWorklet) {
+        try {
+          await micCtx.audioWorklet.addModule('/mic-worklet.js');
+          micNode = new AudioWorkletNode(micCtx, 'lan-speaker-mic-worklet', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            channelCount: 1
+          });
+          micNode.port.onmessage = (ev) => {
+            if (ev.data) sendMicFrame(ev.data, micCtx.sampleRate);
+          };
+          micEngine = 'AudioWorklet';
+        } catch (_) {
+          micNode = null;
+        }
+      }
+      if (!micNode) {
+        micNode = micCtx.createScriptProcessor(512, 1, 1);
+        micNode.onaudioprocess = (ev) => {
+          const ch = ev.inputBuffer.getChannelData(0);
+          sendMicFrame(ch, micCtx.sampleRate);
+        };
+      }
+
+      micSource.connect(micNode);
+      micNode.connect(micSilenceGain);
+      micSilenceGain.connect(micCtx.destination);
+
+      micActive = true;
+      notifyMicState(true);
+      micBtn.classList.add('active');
+      micBtnTxt.textContent = '麦克风推流中';
+      micBadge.textContent = `${micCtx.sampleRate} HZ · ${micEngine.toUpperCase()}`;
+      micHint.textContent = '正在实时发送 32-bit 浮点单声道音频到电脑';
+    } catch (e) {
+      await stopMic();
+      micHint.textContent = '麦克风开启失败: ' + (e && e.message ? e.message : e);
+    }
+  }
+
+  micBtn.addEventListener('click', () => {
+    if (micActive) stopMic();
+    else startMic();
+  });
+
+  micAecBtn.addEventListener('click', async () => {
+    micAec = !micAec;
+    micAecBtn.textContent = micAec ? '防啸叫: 开' : '防啸叫: 关';
+    micAecBtn.classList.toggle('muted', !micAec);
+    if (micActive) {
+      await stopMic();
+      await startMic();
+    }
+  });
+
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(`${proto}//${location.host}/ws/audio`);
@@ -1066,6 +1205,7 @@
         ua: navigator.userAgent,
         outputLatencyMs: hwMs
       }));
+      if (micActive) notifyMicState(true);
       ws.send(JSON.stringify({ type: 'ping', t0: performance.now() }));
       scheduleNextPing();
     };
@@ -1079,6 +1219,7 @@
           } else if (msg.type === 'init' || msg.type === 'config') {
             if (msg.config) config = msg.config;
             if (typeof msg.globalLatencyMs === 'number') globalLatencyMs = msg.globalLatencyMs;
+            if (typeof msg.httpsPort === 'number') httpsPort = msg.httpsPort;
             updateUI();
             if (isPlaying) {
               subHint.textContent = `目标延迟 ${globalLatencyMs} ms · 自动时钟同步中`;
@@ -1122,6 +1263,13 @@
       dialPulse.style.transform = 'scale(0.92)';
       dialPulse.style.opacity = '0.12';
       mBuf.textContent = '-- ms';
+    }
+    if (micActive) {
+      const ms = Math.min(1, micPeak * 1.8);
+      micMeterFill.style.transform = `scaleX(${ms.toFixed(3)})`;
+      micPeak *= 0.78;
+    } else {
+      micMeterFill.style.transform = 'scaleX(0)';
     }
   }, 85);
 

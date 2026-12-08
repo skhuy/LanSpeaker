@@ -3,5 +3,9 @@ LanSpeaker.exe
 LanSpeaker-*.zip
 *.zip
 lan-speaker-config.json
+lan-speaker-cert.pem
+lan-speaker-key.pem
+lan-speaker-cert.ips
+*.WebView2/
 *.log
 *.pdb

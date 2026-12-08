@@ -9,17 +9,22 @@ if (-not $isAdmin) {
     exit 0
 }
 
-$ruleName = "LanSpeaker TCP $Port"
-Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+$httpsPort = $Port + 1
+$ports = @($Port, $httpsPort)
 
-New-NetFirewallRule `
-    -DisplayName $ruleName `
-    -Direction Inbound `
-    -Protocol TCP `
-    -LocalPort $Port `
-    -Action Allow `
-    -Profile Private,Domain `
-    -Description "Allow LAN devices to connect to LanSpeaker audio server" | Out-Null
+foreach ($p in $ports) {
+    $ruleName = "LanSpeaker TCP $p"
+    Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
 
-Write-Host "已成功放行 TCP 端口 $Port (专用/域网络)！现在手机和平板可以通过局域网访问 LanSpeaker。" -ForegroundColor Green
+    New-NetFirewallRule `
+        -DisplayName $ruleName `
+        -Direction Inbound `
+        -Protocol TCP `
+        -LocalPort $p `
+        -Action Allow `
+        -Profile Private,Domain `
+        -Description "Allow LAN devices to connect to LanSpeaker audio/mic server (TCP $p)" | Out-Null
+}
+
+Write-Host "已成功放行 TCP 端口 $Port (HTTP 音响) 与 $httpsPort (HTTPS 麦克风) (专用/域网络)！现在手机和平板可以通过局域网访问 LanSpeaker。" -ForegroundColor Green
 Read-Host "按回车键退出"

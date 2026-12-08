@@ -1,7 +1,7 @@
-use crate::config::{save_to_path, AppConfig, AudioQuality, ChannelMode, DeviceSettings};
+use crate::config::{save_to_path, AppConfig, ChannelMode, DeviceSettings};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -46,6 +46,13 @@ pub struct AudioDeviceInfo {
     pub is_default: bool,
 }
 
+pub struct MicClientBuffer {
+    pub samples: VecDeque<f32>,
+    pub sample_rate: u32,
+    pub last_push: Instant,
+    pub peak: f32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ClientView {
     pub id: String,
@@ -63,6 +70,10 @@ pub struct ClientView {
     pub volume: f32,
     pub muted: bool,
     pub offset_ms: f64,
+    pub mic_active: bool,
+    pub mic_gain: f32,
+    pub mic_muted: bool,
+    pub mic_peak: f32,
 }
 
 pub struct ClientSession {
@@ -78,6 +89,8 @@ pub struct ClientSession {
     pub drift_ms: f64,
     pub underruns: u64,
     pub output_latency_ms: f64,
+    pub mic_active: bool,
+    pub mic_peak: f32,
     pub settings: DeviceSettings,
     pub cmd_tx: mpsc::UnboundedSender<String>,
 }
@@ -100,15 +113,21 @@ impl ClientSession {
             volume: self.settings.volume,
             muted: self.settings.muted,
             offset_ms: self.settings.offset_ms,
+            mic_active: self.mic_active,
+            mic_gain: self.settings.mic_gain,
+            mic_muted: self.settings.mic_muted,
+            mic_peak: self.mic_peak,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HostSnapshot {
+    pub https_port: u16,
     pub global_latency_ms: u32,
     pub test_tone: TestToneMode,
     pub selected_device_id: Option<String>,
+    pub active_capture_device_id: String,
     pub active_device_name: String,
     pub active_audio_format: String,
     pub available_devices: Vec<AudioDeviceInfo>,
@@ -116,15 +135,22 @@ pub struct HostSnapshot {
     pub peak_l: f32,
     pub peak_r: f32,
     pub follow_system_volume: bool,
-    pub audio_quality: AudioQuality,
     pub system_volume_pct: u8,
     pub system_muted: bool,
+    pub mic_enabled: bool,
+    pub mic_muted: bool,
+    pub mic_master_gain: f32,
+    pub mic_peak: f32,
+    pub mic_output_device_id: Option<String>,
+    pub active_mic_device_id: Option<String>,
+    pub active_mic_device_name: String,
     pub server_now_ms: f64,
 }
 
 pub struct AppState {
     pub start_time: Instant,
     pub port: u16,
+    pub https_port: u16,
     pub config_path: PathBuf,
     pub config: Mutex<AppConfig>,
     pub clients: RwLock<HashMap<String, ClientSession>>,
@@ -133,32 +159,46 @@ pub struct AppState {
     pub test_tone: AtomicU8,
     pub global_latency_ms: AtomicU32,
     pub selected_device_id: RwLock<Option<String>>,
+    pub active_capture_device_id: RwLock<String>,
     pub active_device_name: RwLock<String>,
     pub active_audio_format: RwLock<String>,
     pub available_devices: RwLock<Vec<AudioDeviceInfo>>,
     pub device_reload_tx: watch::Sender<u64>,
     pub follow_system_volume: AtomicBool,
-    pub audio_quality: AtomicU8,
     pub system_volume_pct: AtomicU8,
     pub system_muted: AtomicBool,
+    pub mic_enabled: AtomicBool,
+    pub mic_muted: AtomicBool,
+    pub mic_master_gain_bits: AtomicU32,
+    pub mic_peak_bits: AtomicU32,
+    pub mic_output_device_id: RwLock<Option<String>>,
+    pub active_mic_device_id: RwLock<Option<String>>,
+    pub active_mic_device_name: RwLock<String>,
+    pub mic_reload_tx: watch::Sender<u64>,
+    pub mic_buffers: Mutex<HashMap<String, MicClientBuffer>>,
     peak_l_bits: AtomicU32,
     peak_r_bits: AtomicU32,
     conn_counter: AtomicU32,
 }
 
 impl AppState {
-    pub fn new(port: u16, config_path: PathBuf, config: AppConfig) -> Self {
+    pub fn new(port: u16, https_port: u16, config_path: PathBuf, config: AppConfig) -> Self {
         let (audio_tx, _) = broadcast::channel(128);
         let (host_tx, _) = broadcast::channel(32);
         let (device_reload_tx, _) = watch::channel(0u64);
+        let (mic_reload_tx, _) = watch::channel(0u64);
         let global_latency = config.global_latency_ms.clamp(15, 200);
         let follow_sys_vol = config.follow_system_volume;
-        let audio_quality = config.audio_quality;
         let selected_dev = config.selected_device_id.clone();
+        let mic_enabled = config.mic_enabled;
+        let mic_muted = config.mic_muted;
+        let mic_gain = config.mic_master_gain.clamp(0.0, 2.0);
+        let mic_out_dev = config.mic_output_device_id.clone();
 
         Self {
             start_time: Instant::now(),
             port,
+            https_port,
             config_path,
             config: Mutex::new(config),
             clients: RwLock::new(HashMap::new()),
@@ -167,14 +207,23 @@ impl AppState {
             test_tone: AtomicU8::new(TestToneMode::None.to_u8()),
             global_latency_ms: AtomicU32::new(global_latency),
             selected_device_id: RwLock::new(selected_dev),
+            active_capture_device_id: RwLock::new(String::new()),
             active_device_name: RwLock::new("正在初始化音频采集...".to_string()),
             active_audio_format: RwLock::new("检测中...".to_string()),
             available_devices: RwLock::new(Vec::new()),
             device_reload_tx,
             follow_system_volume: AtomicBool::new(follow_sys_vol),
-            audio_quality: AtomicU8::new(audio_quality.to_u8()),
             system_volume_pct: AtomicU8::new(100),
             system_muted: AtomicBool::new(false),
+            mic_enabled: AtomicBool::new(mic_enabled),
+            mic_muted: AtomicBool::new(mic_muted),
+            mic_master_gain_bits: AtomicU32::new(mic_gain.to_bits()),
+            mic_peak_bits: AtomicU32::new(0.0f32.to_bits()),
+            mic_output_device_id: RwLock::new(mic_out_dev),
+            active_mic_device_id: RwLock::new(None),
+            active_mic_device_name: RwLock::new("正在检测虚拟麦克风通道...".to_string()),
+            mic_reload_tx,
+            mic_buffers: Mutex::new(HashMap::new()),
             peak_l_bits: AtomicU32::new(0.0f32.to_bits()),
             peak_r_bits: AtomicU32::new(0.0f32.to_bits()),
             conn_counter: AtomicU32::new(1),
@@ -218,6 +267,37 @@ impl AppState {
         (l, r)
     }
 
+    #[inline]
+    pub fn get_mic_enabled(&self) -> bool {
+        self.mic_enabled.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn get_mic_muted(&self) -> bool {
+        self.mic_muted.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn get_mic_master_gain(&self) -> f32 {
+        f32::from_bits(self.mic_master_gain_bits.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    pub fn set_mic_master_gain(&self, gain: f32) {
+        self.mic_master_gain_bits
+            .store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn get_mic_peak(&self) -> f32 {
+        f32::from_bits(self.mic_peak_bits.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    pub fn set_mic_peak(&self, peak: f32) {
+        self.mic_peak_bits.store(peak.to_bits(), Ordering::Relaxed);
+    }
+
     pub fn notify_host(&self) {
         let _ = self.host_tx.send(());
     }
@@ -248,11 +328,6 @@ impl AppState {
     }
 
     #[inline]
-    pub fn get_audio_quality(&self) -> AudioQuality {
-        AudioQuality::from_u8(self.audio_quality.load(Ordering::Relaxed))
-    }
-
-    #[inline]
     pub fn set_system_volume(&self, pct: u8, muted: bool) {
         self.system_volume_pct.store(pct, Ordering::Relaxed);
         self.system_muted.store(muted, Ordering::Relaxed);
@@ -262,14 +337,20 @@ impl AppState {
         &self,
         latency_ms: u32,
         follow_sys_vol: bool,
-        audio_quality: AudioQuality,
         selected_dev: Option<String>,
+        mic_enabled: bool,
+        mic_muted: bool,
+        mic_master_gain: f32,
+        mic_output_device_id: Option<String>,
     ) {
         let mut cfg = self.config.lock().unwrap();
         cfg.global_latency_ms = latency_ms;
         cfg.follow_system_volume = follow_sys_vol;
-        cfg.audio_quality = audio_quality;
         cfg.selected_device_id = selected_dev;
+        cfg.mic_enabled = mic_enabled;
+        cfg.mic_muted = mic_muted;
+        cfg.mic_master_gain = mic_master_gain;
+        cfg.mic_output_device_id = mic_output_device_id;
         let _ = save_to_path(&self.config_path, &cfg);
     }
 
@@ -280,15 +361,21 @@ impl AppState {
         drop(clients_guard);
 
         let selected_device_id = self.selected_device_id.read().await.clone();
+        let active_capture_device_id = self.active_capture_device_id.read().await.clone();
         let active_device_name = self.active_device_name.read().await.clone();
         let active_audio_format = self.active_audio_format.read().await.clone();
         let available_devices = self.available_devices.read().await.clone();
+        let mic_output_device_id = self.mic_output_device_id.read().await.clone();
+        let active_mic_device_id = self.active_mic_device_id.read().await.clone();
+        let active_mic_device_name = self.active_mic_device_name.read().await.clone();
         let (peak_l, peak_r) = self.get_peaks();
 
         HostSnapshot {
+            https_port: self.https_port,
             global_latency_ms: self.get_global_latency_ms(),
             test_tone: self.get_test_tone(),
             selected_device_id,
+            active_capture_device_id,
             active_device_name,
             active_audio_format,
             available_devices,
@@ -296,9 +383,15 @@ impl AppState {
             peak_l,
             peak_r,
             follow_system_volume: self.get_follow_system_volume(),
-            audio_quality: self.get_audio_quality(),
             system_volume_pct: self.system_volume_pct.load(Ordering::Relaxed),
             system_muted: self.system_muted.load(Ordering::Relaxed),
+            mic_enabled: self.get_mic_enabled(),
+            mic_muted: self.get_mic_muted(),
+            mic_master_gain: self.get_mic_master_gain(),
+            mic_peak: self.get_mic_peak(),
+            mic_output_device_id,
+            active_mic_device_id,
+            active_mic_device_name,
             server_now_ms: self.now_ms(),
         }
     }

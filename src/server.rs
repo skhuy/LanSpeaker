@@ -1,4 +1,5 @@
-use crate::config::{AudioQuality, ChannelMode};
+use crate::config::ChannelMode;
+use crate::mic::{parse_mic1_packet, push_mic_samples};
 use crate::net::{discover_lan_ips, render_qr_svg};
 use crate::state::{AppState, ClientSession, HostSnapshot, TestToneMode};
 use axum::extract::ws::{Message, WebSocket};
@@ -18,6 +19,7 @@ use tokio::sync::{broadcast, mpsc};
 const RECEIVER_HTML: &str = include_str!("../web/receiver.html");
 const HOST_HTML: &str = include_str!("../web/host.html");
 const PCM_WORKLET_JS: &str = include_str!("../web/pcm-worklet.js");
+const MIC_WORKLET_JS: &str = include_str!("../web/mic-worklet.js");
 const MANIFEST_JSON: &str = include_str!("../web/manifest.json");
 const ICON_SVG: &str = include_str!("../web/icon.svg");
 
@@ -26,6 +28,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/", get(serve_receiver))
         .route("/host", get(serve_host))
         .route("/pcm-worklet.js", get(serve_worklet))
+        .route("/mic-worklet.js", get(serve_mic_worklet))
         .route("/manifest.json", get(serve_manifest))
         .route("/icon.svg", get(serve_icon))
         .route("/api/info", get(api_info))
@@ -52,6 +55,14 @@ async fn serve_worklet() -> Response {
         .into_response()
 }
 
+async fn serve_mic_worklet() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        MIC_WORKLET_JS,
+    )
+        .into_response()
+}
+
 async fn serve_manifest() -> Response {
     (
         [(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")],
@@ -71,9 +82,12 @@ async fn serve_icon() -> Response {
 #[derive(Serialize)]
 struct ApiInfoResponse {
     primary_url: String,
+    https_url: String,
+    https_port: u16,
     host_url: String,
     urls: Vec<String>,
     qr_svg: String,
+    https_qr_svg: String,
     snapshot: HostSnapshot,
 }
 
@@ -83,19 +97,25 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<ApiInfoResponse> {
         .iter()
         .map(|ip| format!("http://{}:{}", ip, state.port))
         .collect();
-    let primary_url = urls
+    let primary_ip = ips
         .first()
         .cloned()
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}", state.port));
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let primary_url = format!("http://{}:{}", primary_ip, state.port);
+    let https_url = format!("https://{}:{}", primary_ip, state.https_port);
     let host_url = format!("http://127.0.0.1:{}/host", state.port);
     let qr_svg = render_qr_svg(&primary_url);
+    let https_qr_svg = render_qr_svg(&https_url);
     let snapshot = state.snapshot().await;
 
     Json(ApiInfoResponse {
         primary_url,
+        https_url,
+        https_port: state.https_port,
         host_url,
         urls,
         qr_svg,
+        https_qr_svg,
         snapshot,
     })
 }
@@ -106,30 +126,43 @@ struct GlobalUpdateReq {
     test_tone: Option<TestToneMode>,
     selected_device_id: Option<String>,
     follow_system_volume: Option<bool>,
-    audio_quality: Option<AudioQuality>,
+    mic_enabled: Option<bool>,
+    mic_muted: Option<bool>,
+    mic_master_gain: Option<f32>,
+    mic_output_device_id: Option<String>,
 }
 
 async fn api_update_global(
     State(state): State<Arc<AppState>>,
     Json(req): Json<GlobalUpdateReq>,
 ) -> Json<HostSnapshot> {
+    let mut dirty = false;
     let mut latency_changed = false;
     if let Some(lat) = req.global_latency_ms {
         let clamped = lat.clamp(15, 200);
         state.global_latency_ms.store(clamped, Ordering::Relaxed);
         latency_changed = true;
+        dirty = true;
     }
 
-    let mut follow_changed = false;
     if let Some(follow) = req.follow_system_volume {
         state.follow_system_volume.store(follow, Ordering::Relaxed);
-        follow_changed = true;
+        dirty = true;
     }
 
-    let mut quality_changed = false;
-    if let Some(q) = req.audio_quality {
-        state.audio_quality.store(q.to_u8(), Ordering::Relaxed);
-        quality_changed = true;
+    if let Some(enabled) = req.mic_enabled {
+        state.mic_enabled.store(enabled, Ordering::Relaxed);
+        dirty = true;
+    }
+
+    if let Some(muted) = req.mic_muted {
+        state.mic_muted.store(muted, Ordering::Relaxed);
+        dirty = true;
+    }
+
+    if let Some(gain) = req.mic_master_gain {
+        state.set_mic_master_gain(gain);
+        dirty = true;
     }
 
     if let Some(tone) = req.test_tone {
@@ -148,20 +181,45 @@ async fn api_update_global(
         if *guard != clean {
             *guard = clean;
             device_changed = true;
+            dirty = true;
         }
     }
 
-    if latency_changed || device_changed || follow_changed || quality_changed {
+    let mut mic_device_changed = false;
+    if let Some(raw_mic_dev) = req.mic_output_device_id {
+        let trimmed = raw_mic_dev.trim();
+        let clean = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        let mut guard = state.mic_output_device_id.write().await;
+        if *guard != clean {
+            *guard = clean;
+            mic_device_changed = true;
+            dirty = true;
+        }
+    }
+
+    if dirty {
         let lat = state.get_global_latency_ms();
         let follow = state.get_follow_system_volume();
-        let quality = state.get_audio_quality();
         let dev = state.selected_device_id.read().await.clone();
-        state.save_global_config(lat, follow, quality, dev);
+        let mic_enabled = state.get_mic_enabled();
+        let mic_muted = state.get_mic_muted();
+        let mic_gain = state.get_mic_master_gain();
+        let mic_dev = state.mic_output_device_id.read().await.clone();
+        state.save_global_config(lat, follow, dev, mic_enabled, mic_muted, mic_gain, mic_dev);
     }
 
     if device_changed {
         let next = *state.device_reload_tx.borrow() + 1;
         let _ = state.device_reload_tx.send(next);
+    }
+
+    if mic_device_changed {
+        let next = *state.mic_reload_tx.borrow() + 1;
+        let _ = state.mic_reload_tx.send(next);
     }
 
     if latency_changed {
@@ -188,6 +246,8 @@ struct DeviceUpdateReq {
     volume: Option<f32>,
     muted: Option<bool>,
     offset_ms: Option<f64>,
+    mic_gain: Option<f32>,
+    mic_muted: Option<bool>,
 }
 
 async fn api_update_device(
@@ -218,6 +278,12 @@ async fn api_update_device(
         }
         if let Some(off) = req.offset_ms {
             client.settings.offset_ms = off.clamp(-200.0, 200.0);
+        }
+        if let Some(mg) = req.mic_gain {
+            client.settings.mic_gain = mg.clamp(0.0, 2.0);
+        }
+        if let Some(mm) = req.mic_muted {
+            client.settings.mic_muted = mm;
         }
         state.save_device_settings(&id, &client.settings);
         updated_msg = serde_json::json!({
@@ -274,6 +340,9 @@ enum ClientIncoming {
         volume: Option<f32>,
         muted: Option<bool>,
     },
+    MicState {
+        active: bool,
+    },
 }
 
 fn friendly_device_name(ua: &str) -> String {
@@ -321,6 +390,8 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
                 drift_ms: 0.0,
                 underruns: 0,
                 output_latency_ms: 0.0,
+                mic_active: false,
+                mic_peak: 0.0,
                 settings: default_settings,
                 cmd_tx: cmd_tx.clone(),
             },
@@ -411,6 +482,8 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
                                     drift_ms: 0.0,
                                     underruns: 0,
                                     output_latency_ms: output_latency_ms.unwrap_or(0.0),
+                                    mic_active: false,
+                                    mic_peak: 0.0,
                                     settings: settings.clone(),
                                     cmd_tx: cmd_tx.clone(),
                                 },
@@ -422,6 +495,7 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
                             "deviceId": device_id,
                             "config": settings,
                             "globalLatencyMs": state.get_global_latency_ms(),
+                            "httpsPort": state.https_port,
                             "serverNowMs": state.now_ms(),
                         });
                         let _ = cmd_tx.send(init_msg.to_string());
@@ -497,6 +571,32 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
                         drop(clients);
                         state.notify_host();
                     }
+                    ClientIncoming::MicState { active } => {
+                        {
+                            let mut clients = state.clients.write().await;
+                            if let Some(c) = clients.get_mut(&device_id) {
+                                c.mic_active = active;
+                                if !active {
+                                    c.mic_peak = 0.0;
+                                }
+                            }
+                        }
+                        if !active {
+                            let mut map = state.mic_buffers.lock().unwrap();
+                            map.remove(&device_id);
+                        }
+                        state.notify_host();
+                    }
+                }
+            }
+            Message::Binary(bin) => {
+                if let Some((_seq, sr, _ch, mono)) = parse_mic1_packet(&bin) {
+                    let peak = push_mic_samples(&state, &device_id, sr, &mono);
+                    let mut clients = state.clients.write().await;
+                    if let Some(c) = clients.get_mut(&device_id) {
+                        c.mic_active = true;
+                        c.mic_peak = peak;
+                    }
                 }
             }
             Message::Close(_) => break,
@@ -505,6 +605,10 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
     }
 
     writer.abort();
+    {
+        let mut map = state.mic_buffers.lock().unwrap();
+        map.remove(&device_id);
+    }
     {
         let mut clients = state.clients.write().await;
         if let Some(existing) = clients.get(&device_id) {
@@ -560,7 +664,7 @@ mod tests {
             "lan_speaker_ws_test_{}.json",
             std::process::id()
         ));
-        let state = Arc::new(AppState::new(0, cfg_path.clone(), AppConfig::default()));
+        let state = Arc::new(AppState::new(0, 0, cfg_path.clone(), AppConfig::default()));
         let app = build_router(state.clone());
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -612,6 +716,8 @@ mod tests {
                 volume: Some(0.9),
                 muted: Some(false),
                 offset_ms: Some(-3.0),
+                mic_gain: Some(1.3),
+                mic_muted: Some(false),
             }),
         )
         .await
@@ -632,13 +738,16 @@ mod tests {
                 test_tone: None,
                 selected_device_id: Some("dev-xyz".to_string()),
                 follow_system_volume: None,
-                audio_quality: Some(AudioQuality::Adpcm),
+                mic_enabled: Some(true),
+                mic_muted: None,
+                mic_master_gain: Some(1.2),
+                mic_output_device_id: None,
             }),
         )
         .await
         .0;
         assert_eq!(snap1.selected_device_id.as_deref(), Some("dev-xyz"));
-        assert_eq!(snap1.audio_quality, AudioQuality::Adpcm);
+        assert!((snap1.mic_master_gain - 1.2).abs() < 1e-6);
 
         let snap2 = api_update_global(
             State(state.clone()),
@@ -647,14 +756,17 @@ mod tests {
                 test_tone: None,
                 selected_device_id: Some(String::new()),
                 follow_system_volume: Some(false),
-                audio_quality: Some(AudioQuality::Pcm24),
+                mic_enabled: None,
+                mic_muted: Some(true),
+                mic_master_gain: None,
+                mic_output_device_id: None,
             }),
         )
         .await
         .0;
         assert_eq!(snap2.selected_device_id, None);
         assert!(!snap2.follow_system_volume);
-        assert_eq!(snap2.audio_quality, AudioQuality::Pcm24);
+        assert!(snap2.mic_muted);
 
         let _ = ws.close(None).await;
         server_handle.abort();

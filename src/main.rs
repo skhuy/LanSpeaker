@@ -2,11 +2,14 @@
 
 mod audio;
 mod config;
+mod mic;
 mod net;
 mod server;
 mod state;
+mod tls;
 
 use axum::serve::ListenerExt;
+use axum_server::tls_rustls::RustlsConfig;
 use config::{default_config_path, load_from_path};
 use net::{discover_lan_ips, render_qr_terminal};
 use server::build_router;
@@ -127,9 +130,14 @@ fn main() {
     #[cfg(windows)]
     enable_utf8_console();
     let (port, headless) = parse_args();
+    let https_port = port.saturating_add(1);
     let cfg_path = default_config_path();
+    let cert_dir = cfg_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
     let cfg = load_from_path(&cfg_path);
-    let state = Arc::new(AppState::new(port, cfg_path, cfg));
+    let state = Arc::new(AppState::new(port, https_port, cfg_path, cfg));
 
     let capture_state = state.clone();
     std::thread::Builder::new()
@@ -138,6 +146,17 @@ fn main() {
             audio::run_capture_loop(capture_state);
         })
         .expect("spawn audio capture thread");
+
+    let mic_state = state.clone();
+    std::thread::Builder::new()
+        .name("wasapi-mic-render".to_string())
+        .spawn(move || {
+            mic::run_mic_render_loop(mic_state);
+        })
+        .expect("spawn mic render thread");
+
+    let ips = discover_lan_ips();
+    let tls_pems = tls::load_or_generate_tls_pem(&cert_dir, &ips);
 
     let (ready_tx, ready_rx) = mpsc::channel::<Result<u16, String>>();
     let server_state = state.clone();
@@ -163,6 +182,27 @@ fn main() {
                 };
                 let actual_port = std_listener.local_addr().map(|a| a.port()).unwrap_or(port);
                 let _ = ready_tx.send(Ok(actual_port));
+
+                if let Ok((cert_pem, key_pem)) = tls_pems {
+                    match RustlsConfig::from_pem(cert_pem, key_pem).await {
+                        Ok(tls_cfg) => {
+                            let https_addr: SocketAddr = ([0, 0, 0, 0], https_port).into();
+                            let https_app = build_router(server_state.clone())
+                                .into_make_service_with_connect_info::<SocketAddr>();
+                            tokio::spawn(async move {
+                                if let Err(e) = axum_server::bind_rustls(https_addr, tls_cfg)
+                                    .serve(https_app)
+                                    .await
+                                {
+                                    eprintln!("[tls] HTTPS 服务退出: {}", e);
+                                }
+                            });
+                        }
+                        Err(e) => eprintln!("[tls] TLS 配置初始化失败: {}", e),
+                    }
+                } else if let Err(e) = tls_pems {
+                    eprintln!("[tls] 自签证书生成失败: {}", e);
+                }
 
                 let app = build_router(server_state).into_make_service_with_connect_info::<SocketAddr>();
                 let listener = std_listener.tap_io(|tcp_stream| {
@@ -192,17 +232,18 @@ fn main() {
         }
     };
 
-    let ips = discover_lan_ips();
     let primary_ip = ips.first().cloned().unwrap_or_else(|| "127.0.0.1".to_string());
     let receiver_url = format!("http://{}:{}", primary_ip, actual_port);
+    let https_receiver_url = format!("https://{}:{}", primary_ip, https_port);
     let host_url = format!("http://127.0.0.1:{}/host", actual_port);
 
     if headless {
         println!("============================================================");
-        println!("  LanSpeaker — 超低延迟多设备局域网立体声音响");
+        println!("  LanSpeaker — 超低延迟无线音响 & 无线麦克风");
         println!("============================================================");
-        println!("  电脑主控台 (本机打开): {}", host_url);
-        println!("  手机/平板接收端地址 : {}", receiver_url);
+        println!("  电脑主控台 (本机打开)   : {}", host_url);
+        println!("  手机/平板音响 (HTTP)    : {}", receiver_url);
+        println!("  手机麦克风+音响 (HTTPS) : {}", https_receiver_url);
         if ips.len() > 1 {
             println!("  其他可用局域网地址  :");
             for ip in ips.iter().skip(1) {

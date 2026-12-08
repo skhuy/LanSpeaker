@@ -24,6 +24,10 @@ pub struct DeviceSettings {
     pub muted: bool,
     #[serde(default)]
     pub offset_ms: f64,
+    #[serde(default = "default_volume")]
+    pub mic_gain: f32,
+    #[serde(default)]
+    pub mic_muted: bool,
 }
 
 fn default_volume() -> f32 {
@@ -38,36 +42,8 @@ impl Default for DeviceSettings {
             volume: 1.0,
             muted: false,
             offset_ms: 0.0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum AudioQuality {
-    F32,
-    Pcm24,
-    #[default]
-    Pcm16,
-    Adpcm,
-}
-
-impl AudioQuality {
-    pub fn to_u8(self) -> u8 {
-        match self {
-            Self::F32 => 0,
-            Self::Pcm24 => 1,
-            Self::Pcm16 => 2,
-            Self::Adpcm => 3,
-        }
-    }
-
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            0 => Self::F32,
-            1 => Self::Pcm24,
-            3 => Self::Adpcm,
-            _ => Self::Pcm16,
+            mic_gain: 1.0,
+            mic_muted: false,
         }
     }
 }
@@ -79,9 +55,15 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub follow_system_volume: bool,
     #[serde(default)]
-    pub audio_quality: AudioQuality,
-    #[serde(default)]
     pub selected_device_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub mic_enabled: bool,
+    #[serde(default)]
+    pub mic_output_device_id: Option<String>,
+    #[serde(default = "default_volume")]
+    pub mic_master_gain: f32,
+    #[serde(default)]
+    pub mic_muted: bool,
     #[serde(default)]
     pub devices: HashMap<String, DeviceSettings>,
 }
@@ -99,8 +81,11 @@ impl Default for AppConfig {
         Self {
             global_latency_ms: default_latency_ms(),
             follow_system_volume: true,
-            audio_quality: AudioQuality::default(),
             selected_device_id: None,
+            mic_enabled: true,
+            mic_output_device_id: None,
+            mic_master_gain: 1.0,
+            mic_muted: false,
             devices: HashMap::new(),
         }
     }
@@ -144,6 +129,8 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.global_latency_ms = 42;
         cfg.selected_device_id = Some("dev-abc".to_string());
+        cfg.mic_output_device_id = Some("mic-out-1".to_string());
+        cfg.mic_master_gain = 1.25;
         cfg.devices.insert(
             "phone-1".to_string(),
             DeviceSettings {
@@ -152,6 +139,8 @@ mod tests {
                 volume: 0.85,
                 muted: false,
                 offset_ms: -4.0,
+                mic_gain: 1.2,
+                mic_muted: true,
             },
         );
 
@@ -161,10 +150,14 @@ mod tests {
 
         assert_eq!(loaded.global_latency_ms, 42);
         assert_eq!(loaded.selected_device_id.as_deref(), Some("dev-abc"));
+        assert_eq!(loaded.mic_output_device_id.as_deref(), Some("mic-out-1"));
+        assert!((loaded.mic_master_gain - 1.25).abs() < 1e-6);
         let dev = loaded.devices.get("phone-1").expect("device present");
         assert_eq!(dev.name, "iPhone 左声道");
         assert_eq!(dev.channel_mode, ChannelMode::Left);
         assert!((dev.volume - 0.85).abs() < 1e-6);
         assert!((dev.offset_ms - (-4.0)).abs() < 1e-6);
+        assert!((dev.mic_gain - 1.2).abs() < 1e-6);
+        assert!(dev.mic_muted);
     }
 }
