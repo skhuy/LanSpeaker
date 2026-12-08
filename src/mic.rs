@@ -1,12 +1,22 @@
 use crate::audio::HighResTimerGuard;
-use crate::state::{AppState, MicClientBuffer};
+use crate::state::{AppState, AudioDeviceInfo, MicClientBuffer};
 use std::collections::{HashMap, VecDeque};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wasapi::{
     initialize_mta, Device, DeviceEnumerator, DeviceState, Direction, SampleType, StreamMode,
     WaveFormat,
 };
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const VBCABLE_URLS: &[&str] = &[
+    "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip",
+    "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip",
+];
 
 pub fn parse_mic1_packet(data: &[u8]) -> Option<(u32, u32, u16, Vec<f32>)> {
     if data.len() < 16 || &data[0..4] != b"MIC1" {
@@ -224,12 +234,54 @@ fn encode_mono_to_native_render(
     }
 }
 
-fn is_virtual_mic_cable(name: &str) -> bool {
+pub fn is_vb_cable_input(name: &str) -> bool {
+    name.to_lowercase().contains("cable input")
+}
+
+pub fn is_voicemeeter_input(name: &str) -> bool {
     let lower = name.to_lowercase();
-    lower.contains("cable input")
-        || lower.contains("voicemeeter vaio3")
+    lower.contains("voicemeeter vaio3")
         || lower.contains("voicemeeter aux")
         || lower.contains("voicemeeter input")
+}
+
+pub fn compute_mic_input_hint(active_mic_name: &str) -> String {
+    let lower = active_mic_name.to_lowercase();
+    if lower.contains("cable input") {
+        "CABLE Output (VB-Audio Virtual Cable)".to_string()
+    } else if lower.contains("voicemeeter") {
+        "Voicemeeter Out B1 / B2 / B3（需保持 Voicemeeter 运行并点亮对应轨 B1）".to_string()
+    } else {
+        "未安装 VB-Cable 虚拟麦驱动（启用后将自动下载安装）".to_string()
+    }
+}
+
+pub fn select_mic_candidate_id<'a>(
+    devices: &'a [(String, String)],
+    preferred_id: Option<&str>,
+    avoid_capture_id: &str,
+) -> Option<&'a str> {
+    if let Some(pid) = preferred_id {
+        if let Some((id, _)) = devices.iter().find(|(id, _)| id == pid) {
+            return Some(id.as_str());
+        }
+    }
+
+    let mut vbcable_candidate: Option<&'a str> = None;
+    let mut voicemeeter_candidate: Option<&'a str> = None;
+    for (id, name) in devices {
+        if id == avoid_capture_id {
+            continue;
+        }
+        if is_vb_cable_input(name) {
+            if vbcable_candidate.is_none() {
+                vbcable_candidate = Some(id.as_str());
+            }
+        } else if is_voicemeeter_input(name) && voicemeeter_candidate.is_none() {
+            voicemeeter_candidate = Some(id.as_str());
+        }
+    }
+    vbcable_candidate.or(voicemeeter_candidate)
 }
 
 fn pick_mic_render_device(
@@ -238,7 +290,8 @@ fn pick_mic_render_device(
     avoid_capture_id: &str,
 ) -> Option<(Device, String, String)> {
     let collection = enumerator.get_device_collection(Direction::Render).ok()?;
-    let mut virtual_candidate: Option<(Device, String, String)> = None;
+    let mut items: Vec<(Device, String, String)> = Vec::new();
+    let mut id_names: Vec<(String, String)> = Vec::new();
 
     for item in &collection {
         let Ok(dev) = item else { continue };
@@ -249,18 +302,241 @@ fn pick_mic_render_device(
         let name = dev
             .get_friendlyname()
             .unwrap_or_else(|_| "未知输出设备".to_string());
+        id_names.push((id.clone(), name.clone()));
+        items.push((dev, id, name));
+    }
 
-        if let Some(pid) = preferred_id {
-            if id == pid {
-                return Some((dev, id, name));
+    let chosen_id = select_mic_candidate_id(&id_names, preferred_id, avoid_capture_id)?.to_string();
+    items.into_iter().find(|(_, id, _)| id == &chosen_id)
+}
+
+fn enumerate_active_render_devices(enumerator: &DeviceEnumerator) -> Vec<AudioDeviceInfo> {
+    let default_id = enumerator
+        .get_default_device(Direction::Render)
+        .ok()
+        .and_then(|d| d.get_id().ok());
+    let Ok(collection) = enumerator.get_device_collection(Direction::Render) else {
+        return Vec::new();
+    };
+    let mut infos = Vec::new();
+    for item in &collection {
+        let Ok(dev) = item else { continue };
+        if !matches!(dev.get_state(), Ok(DeviceState::Active)) {
+            continue;
+        }
+        let Ok(id) = dev.get_id() else { continue };
+        let name = dev
+            .get_friendlyname()
+            .unwrap_or_else(|_| "未知输出设备".to_string());
+        infos.push(AudioDeviceInfo {
+            is_default: default_id.as_deref() == Some(id.as_str()),
+            id,
+            name,
+        });
+    }
+    infos
+}
+
+fn ps_quote(path: &Path) -> String {
+    path.to_string_lossy().replace('\'', "''")
+}
+
+fn find_vbcable_setup_exe(dir: &Path) -> Option<PathBuf> {
+    for name in ["VBCABLE_Setup_x64.exe", "VBCABLE_Setup.exe"] {
+        let direct = dir.join(name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                for name in ["VBCABLE_Setup_x64.exe", "VBCABLE_Setup.exe"] {
+                    let sub = p.join(name);
+                    if sub.is_file() {
+                        return Some(sub);
+                    }
+                }
             }
-        } else if id != avoid_capture_id && is_virtual_mic_cable(&name) && virtual_candidate.is_none()
-        {
-            virtual_candidate = Some((dev, id, name));
+        }
+    }
+    None
+}
+
+fn run_vbcable_install_blocking(state: &AppState) -> Result<bool, String> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("LanSpeaker").join("vbcable");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建安装目录失败: {}", e))?;
+    let zip_path = dir.join("VBCABLE_Driver_Pack.zip");
+
+    state.set_vbcable_status_blocking(
+        "downloading",
+        "正在从 VB-Audio 官方下载免费虚拟麦驱动 (约 1.3 MB)...",
+    );
+
+    let mut downloaded = false;
+    let mut last_err = String::new();
+    for url in VBCABLE_URLS {
+        let _ = std::fs::remove_file(&zip_path);
+        let res = Command::new("curl.exe")
+            .args(["-fL", "--connect-timeout", "15", "--max-time", "90", "-o"])
+            .arg(&zip_path)
+            .arg(url)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match res {
+            Ok(out) if out.status.success() => {
+                if let Ok(meta) = std::fs::metadata(&zip_path) {
+                    if meta.len() >= 100_000 {
+                        downloaded = true;
+                        break;
+                    }
+                    last_err = format!("下载文件大小异常 ({} bytes)", meta.len());
+                }
+            }
+            Ok(out) => {
+                let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                last_err = if err_txt.is_empty() {
+                    format!("下载返回状态 {:?}", out.status.code())
+                } else {
+                    err_txt
+                };
+            }
+            Err(e) => {
+                last_err = format!("调用 curl 失败: {}", e);
+            }
+        }
+    }
+    if !downloaded {
+        return Err(format!("下载 VB-Cable 失败: {}", last_err));
+    }
+
+    state.set_vbcable_status_blocking("extracting", "正在解压 VB-Cable 驱动安装包...");
+    let expand_cmd = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        ps_quote(&zip_path),
+        ps_quote(&dir)
+    );
+    let expand_out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &expand_cmd,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("解压启动失败: {}", e))?;
+    if !expand_out.status.success() {
+        return Err(format!(
+            "解压 VB-Cable 失败: {}",
+            String::from_utf8_lossy(&expand_out.stderr).trim()
+        ));
+    }
+
+    let setup_exe = find_vbcable_setup_exe(&dir)
+        .ok_or_else(|| "安装包中未找到 VBCABLE_Setup_x64.exe".to_string())?;
+    let work_dir = setup_exe.parent().unwrap_or(&dir);
+
+    state.set_vbcable_status_blocking(
+        "installing",
+        "已弹出官方安装程序，请在 Windows 授权提示点「是」，并在 VB-CABLE 窗口点击「Install Driver」完成安装...",
+    );
+
+    let install_cmd = format!(
+        "Start-Process -FilePath '{}' -WorkingDirectory '{}' -Verb RunAs -Wait",
+        ps_quote(&setup_exe),
+        ps_quote(work_dir)
+    );
+    let install_out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &install_cmd,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("无法拉起安装程序: {}", e))?;
+    if !install_out.status.success() {
+        return Err("已取消管理员授权或安装程序异常退出".to_string());
+    }
+
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = initialize_mta();
+    let mut installed = false;
+    if let Ok(enumerator) = DeviceEnumerator::new() {
+        let updated = enumerate_active_render_devices(&enumerator);
+        installed = updated.iter().any(|d| is_vb_cable_input(&d.name));
+        if !updated.is_empty() {
+            let mut list = state.available_devices.blocking_write();
+            *list = updated;
         }
     }
 
-    virtual_candidate
+    let next_mic = *state.mic_reload_tx.borrow() + 1;
+    let _ = state.mic_reload_tx.send(next_mic);
+    let next_dev = *state.device_reload_tx.borrow() + 1;
+    let _ = state.device_reload_tx.send(next_dev);
+
+    Ok(installed)
+}
+
+pub fn spawn_vbcable_install(state: Arc<AppState>) -> bool {
+    if state
+        .vbcable_installing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+
+    let bg_state = state.clone();
+    let launched = std::thread::Builder::new()
+        .name("vbcable-installer".to_string())
+        .spawn(move || {
+            struct InstallReset(Arc<AppState>);
+            impl Drop for InstallReset {
+                fn drop(&mut self) {
+                    self.0.vbcable_installing.store(false, Ordering::Release);
+                }
+            }
+            let _guard = InstallReset(bg_state.clone());
+
+            match run_vbcable_install_blocking(&bg_state) {
+                Ok(true) => {
+                    bg_state.set_vbcable_status_blocking(
+                        "installed",
+                        "VB-Cable 安装完成！已自动绑定 CABLE Input；请在 Windows 声音输入设备或微信/OBS 中选择：CABLE Output (VB-Audio Virtual Cable)",
+                    );
+                }
+                Ok(false) => {
+                    bg_state.set_vbcable_status_blocking(
+                        "pending_reboot",
+                        "安装程序已关闭。如果系统输入设备中尚未出现 CABLE Output，请重启一次电脑生效，或点击按钮重新安装。",
+                    );
+                }
+                Err(err) => {
+                    bg_state.set_vbcable_status_blocking(
+                        "error",
+                        format!("{}（可手动前往 https://vb-audio.com/Cable/ 下载安装）", err),
+                    );
+                }
+            }
+        });
+
+    if launched.is_err() {
+        state.vbcable_installing.store(false, Ordering::Release);
+        return false;
+    }
+    true
 }
 
 fn initialize_render_client(
@@ -426,7 +702,9 @@ mod tests {
         assert_eq!(mono.len(), 480);
         assert!((mono[0] - 0.4).abs() < 1e-6);
 
-        let state = AppState::new(8765, 8766, PathBuf::from("unused.json"), AppConfig::default());
+        let mut cfg = AppConfig::default();
+        cfg.mic_enabled = true;
+        let state = AppState::new(8765, 8766, PathBuf::from("unused.json"), cfg);
         push_mic_samples(&state, "phone-a", 48_000, &mono);
         push_mic_samples(&state, "phone-b", 48_000, &mono);
 
@@ -441,5 +719,41 @@ mod tests {
         let mut mixed_rs = vec![0.0f32; 480];
         let _ = mix_mic_frames(&state, 48_000, 480, &mut mixed_rs);
         assert!((mixed_rs[10] - 0.25).abs() < 0.02);
+    }
+
+    #[test]
+    fn vbcable_priority_and_input_hint() {
+        let devices = vec![
+            (
+                "vm-vaio3".to_string(),
+                "Voicemeeter VAIO3 Input (VB-Audio Voicemeeter VAIO)".to_string(),
+            ),
+            (
+                "cable-in".to_string(),
+                "CABLE Input (VB-Audio Virtual Cable)".to_string(),
+            ),
+            ("spk-1".to_string(), "扬声器 (Moonriver 2)".to_string()),
+        ];
+
+        assert_eq!(
+            select_mic_candidate_id(&devices, None, "spk-1"),
+            Some("cable-in")
+        );
+        assert_eq!(
+            select_mic_candidate_id(&devices, None, "cable-in"),
+            Some("vm-vaio3")
+        );
+        assert_eq!(
+            select_mic_candidate_id(&devices, Some("spk-1"), "spk-1"),
+            Some("spk-1")
+        );
+
+        assert_eq!(
+            compute_mic_input_hint("CABLE Input (VB-Audio Virtual Cable) (48000 Hz)"),
+            "CABLE Output (VB-Audio Virtual Cable)"
+        );
+        assert!(compute_mic_input_hint("Voicemeeter VAIO3 Input (48000 Hz)")
+            .contains("Voicemeeter Out B1"));
+        assert!(compute_mic_input_hint("未指定输出通道").contains("VB-Cable"));
     }
 }

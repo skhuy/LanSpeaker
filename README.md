@@ -15,7 +15,7 @@
 
 ## 一、一键下载与快速使用（普通用户）
 
-1. 前往本仓库右侧 **[Releases](../../releases)** 页面，下载最新版压缩包（例如 `LanSpeaker-v1.1.0-win64.zip`）。
+1. 前往本仓库右侧 **[Releases](../../releases)** 页面，下载最新版压缩包（例如 `LanSpeaker-v1.2.0-win64.zip`）。
 2. 解压到任意文件夹，直接双击 **`LanSpeaker.exe`** 即可弹出主控台窗口（无需安装任何运行库，基于 Windows 10/11 自带 WebView2）。
 3. **局域网放行**：如手机扫码打不开网页，右键解压目录中的 **`allow_firewall.ps1`** -> **「使用 PowerShell 运行」**，一键放行局域网端口 `8765`（HTTP 音响）与 `8766`（HTTPS 麦克风）。
 4. **手机一键接入**：
@@ -38,8 +38,8 @@
 
 ## 三、把手机/平板当作电脑麦克风
 
-1. 若想在 **微信、QQ、腾讯会议、Discord、OBS** 等软件中把手机麦克风当作“录音输入设备”选中，建议先在 Windows 安装免费虚拟声卡 **[VB-Cable](https://vb-audio.com/Cable/)** 或 **[Voicemeeter](https://vb-audio.com/Voicemeeter/)**。
-2. 在主控台左侧 **「无线麦克风接收」** 模块点击 **「启用无线麦克风」**，默认会自动优先选择 `VB-Cable` / `Voicemeeter` 作为输出（避免与电脑音响采集形成自激啸叫）。
+1. **自动准备虚拟麦克风驱动**：由于 Windows 限制普通软件无法直接注册虚拟麦克风硬件，当你首次在主控台点击 **「启用无线麦克风」** 且电脑尚未安装驱动时，LanSpeaker 会**自动从官方下载并拉起免费签名驱动 [VB-Cable](https://vb-audio.com/Cable/)** 安装程序（只需在弹窗中点一次 **「Install Driver」**，无需安装任何额外常驻软件）。
+2. 安装完成后，LanSpeaker 会自动优先写入 `CABLE Input`，Windows「声音 → 输入设备」以及 **微信、QQ、腾讯会议、Discord、OBS** 中就会直接出现 **`CABLE Output (VB-Audio Virtual Cable)`**（你也可以在 Windows 声音设置里将其重命名为 `LanSpeaker 无线麦克风`）。
 3. 在手机端切到 HTTPS 后点击 **「开启麦克风」** 即可实时推流；支持多台设备同时开麦自动混音，并在主控台独立调节每台设备的麦克风增益与静音。
 
 ---

@@ -144,6 +144,10 @@ pub struct HostSnapshot {
     pub mic_output_device_id: Option<String>,
     pub active_mic_device_id: Option<String>,
     pub active_mic_device_name: String,
+    pub vbcable_installed: bool,
+    pub vbcable_install_status: String,
+    pub vbcable_install_message: String,
+    pub mic_input_hint: String,
     pub server_now_ms: f64,
 }
 
@@ -176,6 +180,9 @@ pub struct AppState {
     pub active_mic_device_name: RwLock<String>,
     pub mic_reload_tx: watch::Sender<u64>,
     pub mic_buffers: Mutex<HashMap<String, MicClientBuffer>>,
+    pub vbcable_installing: AtomicBool,
+    pub vbcable_install_status: RwLock<String>,
+    pub vbcable_install_message: RwLock<String>,
     peak_l_bits: AtomicU32,
     peak_r_bits: AtomicU32,
     conn_counter: AtomicU32,
@@ -224,6 +231,9 @@ impl AppState {
             active_mic_device_name: RwLock::new("正在检测虚拟麦克风通道...".to_string()),
             mic_reload_tx,
             mic_buffers: Mutex::new(HashMap::new()),
+            vbcable_installing: AtomicBool::new(false),
+            vbcable_install_status: RwLock::new("idle".to_string()),
+            vbcable_install_message: RwLock::new(String::new()),
             peak_l_bits: AtomicU32::new(0.0f32.to_bits()),
             peak_r_bits: AtomicU32::new(0.0f32.to_bits()),
             conn_counter: AtomicU32::new(1),
@@ -302,6 +312,18 @@ impl AppState {
         let _ = self.host_tx.send(());
     }
 
+    pub fn set_vbcable_status_blocking(&self, status: &str, message: impl Into<String>) {
+        {
+            let mut st = self.vbcable_install_status.blocking_write();
+            *st = status.to_string();
+        }
+        {
+            let mut msg = self.vbcable_install_message.blocking_write();
+            *msg = message.into();
+        }
+        self.notify_host();
+    }
+
     pub fn get_or_create_device_settings(&self, id: &str, default_name: &str) -> DeviceSettings {
         let mut cfg = self.config.lock().unwrap();
         if let Some(existing) = cfg.devices.get(id) {
@@ -368,6 +390,12 @@ impl AppState {
         let mic_output_device_id = self.mic_output_device_id.read().await.clone();
         let active_mic_device_id = self.active_mic_device_id.read().await.clone();
         let active_mic_device_name = self.active_mic_device_name.read().await.clone();
+        let vbcable_installed = available_devices
+            .iter()
+            .any(|d| crate::mic::is_vb_cable_input(&d.name));
+        let vbcable_install_status = self.vbcable_install_status.read().await.clone();
+        let vbcable_install_message = self.vbcable_install_message.read().await.clone();
+        let mic_input_hint = crate::mic::compute_mic_input_hint(&active_mic_device_name);
         let (peak_l, peak_r) = self.get_peaks();
 
         HostSnapshot {
@@ -392,6 +420,10 @@ impl AppState {
             mic_output_device_id,
             active_mic_device_id,
             active_mic_device_name,
+            vbcable_installed,
+            vbcable_install_status,
+            vbcable_install_message,
+            mic_input_hint,
             server_now_ms: self.now_ms(),
         }
     }

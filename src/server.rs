@@ -33,6 +33,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/icon.svg", get(serve_icon))
         .route("/api/info", get(api_info))
         .route("/api/global", post(api_update_global))
+        .route("/api/mic/install-vbcable", post(api_install_vbcable))
         .route("/api/devices/{id}", post(api_update_device))
         .route("/ws/audio", get(ws_audio_upgrade))
         .route("/ws/host", get(ws_host_upgrade))
@@ -130,6 +131,12 @@ struct GlobalUpdateReq {
     mic_muted: Option<bool>,
     mic_master_gain: Option<f32>,
     mic_output_device_id: Option<String>,
+    auto_install_vbcable: Option<bool>,
+}
+
+async fn api_install_vbcable(State(state): State<Arc<AppState>>) -> Json<HostSnapshot> {
+    crate::mic::spawn_vbcable_install(state.clone());
+    Json(state.snapshot().await)
 }
 
 async fn api_update_global(
@@ -138,6 +145,7 @@ async fn api_update_global(
 ) -> Json<HostSnapshot> {
     let mut dirty = false;
     let mut latency_changed = false;
+    let prev_mic_enabled = state.get_mic_enabled();
     if let Some(lat) = req.global_latency_ms {
         let clamped = lat.clamp(15, 200);
         state.global_latency_ms.store(clamped, Ordering::Relaxed);
@@ -153,6 +161,17 @@ async fn api_update_global(
     if let Some(enabled) = req.mic_enabled {
         state.mic_enabled.store(enabled, Ordering::Relaxed);
         dirty = true;
+        if enabled && !prev_mic_enabled && req.auto_install_vbcable.unwrap_or(true) {
+            let has_vbcable = state
+                .available_devices
+                .read()
+                .await
+                .iter()
+                .any(|d| crate::mic::is_vb_cable_input(&d.name));
+            if !has_vbcable {
+                crate::mic::spawn_vbcable_install(state.clone());
+            }
+        }
     }
 
     if let Some(muted) = req.mic_muted {
@@ -742,6 +761,7 @@ mod tests {
                 mic_muted: None,
                 mic_master_gain: Some(1.2),
                 mic_output_device_id: None,
+                auto_install_vbcable: Some(false),
             }),
         )
         .await
@@ -760,6 +780,7 @@ mod tests {
                 mic_muted: Some(true),
                 mic_master_gain: None,
                 mic_output_device_id: None,
+                auto_install_vbcable: None,
             }),
         )
         .await

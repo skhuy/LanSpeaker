@@ -376,6 +376,40 @@
       background: rgba(255, 59, 48, 0.12); border: 1px solid rgba(255, 59, 48, 0.45);
       font-size: 11px; color: #fca5a5; line-height: 1.45;
     }
+    .mic-guide {
+      padding: 9px 10px; border-radius: 8px;
+      background: var(--well); border: 1px solid var(--hairline);
+      font-size: 11px; color: var(--muted); line-height: 1.5;
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .mic-guide.ok {
+      background: rgba(34, 197, 94, 0.09); border-color: rgba(34, 197, 94, 0.38); color: #bbf7d0;
+    }
+    .mic-guide.need {
+      background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.42); color: #fde68a;
+    }
+    .mic-guide code {
+      font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radius: 4px;
+      background: rgba(0, 0, 0, 0.35); color: #fff;
+    }
+    .mic-install-btn {
+      width: 100%; padding: 7px 10px; border-radius: 7px;
+      border: 1px solid rgba(245, 158, 11, 0.7);
+      background: rgba(245, 158, 11, 0.18); color: #fde68a;
+      font-size: 11.5px; font-weight: 700; cursor: pointer;
+    }
+    .mic-install-btn:disabled { opacity: 0.6; cursor: wait; }
+    .mic-install-status {
+      display: none; padding: 8px 10px; border-radius: 8px;
+      font-size: 11px; line-height: 1.45;
+      background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.4); color: #bae6fd;
+    }
+    .mic-install-status.err {
+      background: rgba(255, 59, 48, 0.12); border-color: rgba(255, 59, 48, 0.45); color: #fca5a5;
+    }
+    .mic-install-status.ok {
+      background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.45); color: #bbf7d0;
+    }
     .dev-badges { display: inline-flex; align-items: center; gap: 6px; }
     .mic-pill {
       display: none; align-items: center; gap: 4px;
@@ -456,6 +490,11 @@
               <div class="vu-segs" id="vuMic"></div>
             </div>
           </div>
+          <div class="mic-guide" id="micInputGuide">
+            <span id="micGuideText">正在检测虚拟麦克风通道...</span>
+            <button class="mic-install-btn" id="installVbCableBtn" style="display:none;">自动下载并安装 VB-Cable 虚拟麦驱动</button>
+          </div>
+          <div class="mic-install-status" id="vbCableStatusBox"></div>
           <div class="mic-warn" id="micLoopWarn">
             注意：当前麦克风输出与电脑音频采集为同一设备，可能产生自激啸叫。建议在下拉框中选择 VB-Cable 或 Voicemeeter 虚拟声卡作为麦克风输出。
           </div>
@@ -568,6 +607,10 @@
   const micDevSelect = document.getElementById('micDevSelect');
   const micMasterGain = document.getElementById('micMasterGain');
   const micMasterGainVal = document.getElementById('micMasterGainVal');
+  const micInputGuide = document.getElementById('micInputGuide');
+  const micGuideText = document.getElementById('micGuideText');
+  const installVbCableBtn = document.getElementById('installVbCableBtn');
+  const vbCableStatusBox = document.getElementById('vbCableStatusBox');
   const micLoopWarn = document.getElementById('micLoopWarn');
   const toneGroup = document.getElementById('toneGroup');
   const devicesGrid = document.getElementById('devicesGrid');
@@ -716,6 +759,10 @@
       mic_master_gain: Number(micMasterGain.value) / 100.0,
       mic_muted: false
     });
+  });
+
+  installVbCableBtn.addEventListener('click', () => {
+    postJson('/api/mic/install-vbcable', {});
   });
 
   toneGroup.addEventListener('click', (e) => {
@@ -942,11 +989,37 @@
       for (const d of snap.available_devices) {
         const opt = document.createElement('option');
         opt.value = d.id;
-        const isVirt = /voicemeeter|cable/i.test(d.name);
-        opt.textContent = d.name + (isVirt ? ' (虚拟麦推荐)' : '');
+        const isCable = /cable input/i.test(d.name);
+        const isVm = /voicemeeter/i.test(d.name);
+        const tag = isCable ? ' (VB-Cable 虚拟麦 · 推荐)' : (isVm ? ' (Voicemeeter · 需保持运行)' : '');
+        opt.textContent = d.name + tag;
         if (snap.mic_output_device_id === d.id) opt.selected = true;
         micDevSelect.appendChild(opt);
       }
+    }
+    const usingCable = !!(snap.active_mic_device_name && /cable input/i.test(snap.active_mic_device_name));
+    if (snap.vbcable_installed && usingCable) {
+      micInputGuide.className = 'mic-guide ok';
+      micGuideText.innerHTML = '系统输入设备请选择：<code>CABLE Output (VB-Audio Virtual Cable)</code><br><span style="opacity:0.85;">提示：可在 Windows 声音设置中将其重命名为“LanSpeaker 无线麦克风”，微信 / OBS / 会议软件直接选中即可使用。</span>';
+      installVbCableBtn.style.display = 'none';
+    } else if (!snap.vbcable_installed) {
+      micInputGuide.className = 'mic-guide need';
+      micGuideText.innerHTML = '未检测到 VB-Cable 纯虚拟麦克风驱动。启用无线麦克风时将自动下载安装免费驱动（或点击下方按钮立即安装）；安装后系统输入设备会出现 <code>CABLE Output</code>。';
+      installVbCableBtn.style.display = 'block';
+    } else {
+      micInputGuide.className = 'mic-guide';
+      micGuideText.textContent = '对应系统输入设备：' + (snap.mic_input_hint || 'CABLE Output (VB-Audio Virtual Cable)');
+      installVbCableBtn.style.display = 'none';
+    }
+    const vbSt = snap.vbcable_install_status || 'idle';
+    const vbBusy = ['downloading', 'extracting', 'installing'].includes(vbSt);
+    installVbCableBtn.disabled = vbBusy;
+    if (vbSt !== 'idle' && snap.vbcable_install_message) {
+      vbCableStatusBox.style.display = 'block';
+      vbCableStatusBox.className = 'mic-install-status' + (vbSt === 'error' ? ' err' : (vbSt === 'installed' ? ' ok' : ''));
+      vbCableStatusBox.textContent = snap.vbcable_install_message;
+    } else {
+      vbCableStatusBox.style.display = 'none';
     }
     const hasLoopRisk = !!(snap.mic_enabled && snap.active_mic_device_id && snap.active_mic_device_id === snap.active_capture_device_id);
     micLoopWarn.style.display = hasLoopRisk ? 'block' : 'none';

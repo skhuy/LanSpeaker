@@ -56,7 +56,7 @@ pub struct AppConfig {
     pub follow_system_volume: bool,
     #[serde(default)]
     pub selected_device_id: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub mic_enabled: bool,
     #[serde(default)]
     pub mic_output_device_id: Option<String>,
@@ -82,7 +82,7 @@ impl Default for AppConfig {
             global_latency_ms: default_latency_ms(),
             follow_system_volume: true,
             selected_device_id: None,
-            mic_enabled: true,
+            mic_enabled: false,
             mic_output_device_id: None,
             mic_master_gain: 1.0,
             mic_muted: false,
@@ -127,8 +127,10 @@ mod tests {
         dir.push(format!("lan_speaker_cfg_test_{}.json", std::process::id()));
 
         let mut cfg = AppConfig::default();
+        assert!(!cfg.mic_enabled);
         cfg.global_latency_ms = 42;
         cfg.selected_device_id = Some("dev-abc".to_string());
+        cfg.mic_enabled = true;
         cfg.mic_output_device_id = Some("mic-out-1".to_string());
         cfg.mic_master_gain = 1.25;
         cfg.devices.insert(
@@ -150,6 +152,7 @@ mod tests {
 
         assert_eq!(loaded.global_latency_ms, 42);
         assert_eq!(loaded.selected_device_id.as_deref(), Some("dev-abc"));
+        assert!(loaded.mic_enabled);
         assert_eq!(loaded.mic_output_device_id.as_deref(), Some("mic-out-1"));
         assert!((loaded.mic_master_gain - 1.25).abs() < 1e-6);
         let dev = loaded.devices.get("phone-1").expect("device present");
