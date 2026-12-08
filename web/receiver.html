@@ -298,7 +298,7 @@
     </div>
     <div class="vol-row">
       <button class="mute-btn" id="muteBtn">声音</button>
-      <input type="range" class="fader" id="volRange" min="0" max="150" value="100">
+      <input type="range" class="fader" id="volRange" min="0" max="250" value="100">
       <span id="volText" style="min-width:42px;text-align:right;font-family:var(--mono);font-size:12px;font-weight:700;">100%</span>
     </div>
   </div>
@@ -375,6 +375,11 @@
   function isAppleMobile() {
     return /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+
+  function isAppleDevice() {
+    return isAppleMobile() ||
+      (/Macintosh|Mac OS X/i.test(navigator.userAgent) && /Safari/i.test(navigator.userAgent) && !/Chrome|Chromium|Edg/i.test(navigator.userAgent));
   }
 
   function hermite4(y0, y1, y2, y3, t) {
@@ -721,17 +726,20 @@
 
   function pushConfigToEngine() {
     const desired = desiredFramesFor(streamSampleRate);
+    const baseVol = config.volume ?? 1.0;
+    const micMakeup = (micActive && isAppleDevice()) ? 2.0 : 1.0;
+    const effectiveVol = Math.min(3.5, baseVol * micMakeup);
     if (workletNode) {
       workletNode.port.postMessage({
         type: 'cfg',
         channelMode: config.channel_mode || 'stereo',
-        volume: config.volume ?? 1.0,
+        volume: effectiveVol,
         muted: !!config.muted,
         desiredAvailFrames: desired
       });
     }
     if (scriptEngine) {
-      scriptEngine.setConfig(config, desired);
+      scriptEngine.setConfig({ ...config, volume: effectiveVol }, desired);
     }
   }
 
@@ -1111,8 +1119,32 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
     ws.send(buf);
   }
 
+  async function restoreApplePlaybackSession() {
+    if ('audioSession' in navigator) {
+      try { navigator.audioSession.type = 'auto'; } catch (_) {}
+      await new Promise(r => setTimeout(r, 60));
+      if (!micActive && isPlaying) {
+        try { navigator.audioSession.type = 'playback'; } catch (_) {}
+      }
+    }
+    if (!micActive && isPlaying && isAppleDevice() && audioCtx) {
+      try {
+        await audioCtx.suspend();
+        await new Promise(r => setTimeout(r, 40));
+        await audioCtx.resume();
+      } catch (_) {}
+      if (silentAudio) {
+        try {
+          silentAudio.pause();
+          silentAudio.play().catch(() => {});
+        } catch (_) {}
+      }
+    }
+  }
+
   async function stopMic() {
     micActive = false;
+    pushConfigToEngine();
     micFrameCount = 0;
     if (micWatchdog) {
       clearTimeout(micWatchdog);
@@ -1139,9 +1171,7 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
       try { await micCtx.close(); } catch (_) {}
       micCtx = null;
     }
-    if ('audioSession' in navigator) {
-      try { navigator.audioSession.type = isPlaying ? 'playback' : 'auto'; } catch (_) {}
-    }
+    await restoreApplePlaybackSession();
     micBtn.classList.remove('active');
     micBtnTxt.textContent = '开启麦克风';
     micBadge.textContent = 'READY';
@@ -1205,7 +1235,7 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
 
     try {
       if ('audioSession' in navigator) {
-        try { navigator.audioSession.type = 'play-and-record'; } catch (_) {}
+        try { navigator.audioSession.type = 'auto'; } catch (_) {}
       }
 
       // Synchronously create & unlock AudioContext inside user gesture before awaiting getUserMedia (required by iOS Safari)
@@ -1214,6 +1244,9 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
       micCtx.resume().catch(() => {});
 
       micStream = await acquireMicStream();
+      if ('audioSession' in navigator) {
+        try { navigator.audioSession.type = 'play-and-record'; } catch (_) {}
+      }
       await micCtx.resume();
 
       micSource = micCtx.createMediaStreamSource(micStream);
@@ -1258,6 +1291,7 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
       }
 
       micActive = true;
+      pushConfigToEngine();
       notifyMicState(true);
       micBtn.classList.add('active');
       micBtnTxt.textContent = '麦克风推流中';

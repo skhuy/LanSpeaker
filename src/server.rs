@@ -290,7 +290,7 @@ async fn api_update_device(
             client.settings.channel_mode = ch;
         }
         if let Some(vol) = req.volume {
-            client.settings.volume = vol.clamp(0.0, 1.5);
+            client.settings.volume = vol.clamp(0.0, 2.5);
         }
         if let Some(muted) = req.muted {
             client.settings.muted = muted;
@@ -574,7 +574,7 @@ async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<App
                                 c.settings.channel_mode = ch;
                             }
                             if let Some(vol) = volume {
-                                c.settings.volume = vol.clamp(0.0, 1.5);
+                                c.settings.volume = vol.clamp(0.0, 2.5);
                             }
                             if let Some(m) = muted {
                                 c.settings.muted = m;
