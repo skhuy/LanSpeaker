@@ -1,0 +1,663 @@
+use crate::config::{AudioQuality, ChannelMode};
+use crate::net::{discover_lan_ips, render_qr_svg};
+use crate::state::{AppState, ClientSession, HostSnapshot, TestToneMode};
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc};
+
+const RECEIVER_HTML: &str = include_str!("../web/receiver.html");
+const HOST_HTML: &str = include_str!("../web/host.html");
+const PCM_WORKLET_JS: &str = include_str!("../web/pcm-worklet.js");
+const MANIFEST_JSON: &str = include_str!("../web/manifest.json");
+const ICON_SVG: &str = include_str!("../web/icon.svg");
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(serve_receiver))
+        .route("/host", get(serve_host))
+        .route("/pcm-worklet.js", get(serve_worklet))
+        .route("/manifest.json", get(serve_manifest))
+        .route("/icon.svg", get(serve_icon))
+        .route("/api/info", get(api_info))
+        .route("/api/global", post(api_update_global))
+        .route("/api/devices/{id}", post(api_update_device))
+        .route("/ws/audio", get(ws_audio_upgrade))
+        .route("/ws/host", get(ws_host_upgrade))
+        .with_state(state)
+}
+
+async fn serve_receiver() -> Html<&'static str> {
+    Html(RECEIVER_HTML)
+}
+
+async fn serve_host() -> Html<&'static str> {
+    Html(HOST_HTML)
+}
+
+async fn serve_worklet() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        PCM_WORKLET_JS,
+    )
+        .into_response()
+}
+
+async fn serve_manifest() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")],
+        MANIFEST_JSON,
+    )
+        .into_response()
+}
+
+async fn serve_icon() -> Response {
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+        ICON_SVG,
+    )
+        .into_response()
+}
+
+#[derive(Serialize)]
+struct ApiInfoResponse {
+    primary_url: String,
+    host_url: String,
+    urls: Vec<String>,
+    qr_svg: String,
+    snapshot: HostSnapshot,
+}
+
+async fn api_info(State(state): State<Arc<AppState>>) -> Json<ApiInfoResponse> {
+    let ips = discover_lan_ips();
+    let urls: Vec<String> = ips
+        .iter()
+        .map(|ip| format!("http://{}:{}", ip, state.port))
+        .collect();
+    let primary_url = urls
+        .first()
+        .cloned()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}", state.port));
+    let host_url = format!("http://127.0.0.1:{}/host", state.port);
+    let qr_svg = render_qr_svg(&primary_url);
+    let snapshot = state.snapshot().await;
+
+    Json(ApiInfoResponse {
+        primary_url,
+        host_url,
+        urls,
+        qr_svg,
+        snapshot,
+    })
+}
+
+#[derive(Deserialize)]
+struct GlobalUpdateReq {
+    global_latency_ms: Option<u32>,
+    test_tone: Option<TestToneMode>,
+    selected_device_id: Option<String>,
+    follow_system_volume: Option<bool>,
+    audio_quality: Option<AudioQuality>,
+}
+
+async fn api_update_global(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<GlobalUpdateReq>,
+) -> Json<HostSnapshot> {
+    let mut latency_changed = false;
+    if let Some(lat) = req.global_latency_ms {
+        let clamped = lat.clamp(15, 200);
+        state.global_latency_ms.store(clamped, Ordering::Relaxed);
+        latency_changed = true;
+    }
+
+    let mut follow_changed = false;
+    if let Some(follow) = req.follow_system_volume {
+        state.follow_system_volume.store(follow, Ordering::Relaxed);
+        follow_changed = true;
+    }
+
+    let mut quality_changed = false;
+    if let Some(q) = req.audio_quality {
+        state.audio_quality.store(q.to_u8(), Ordering::Relaxed);
+        quality_changed = true;
+    }
+
+    if let Some(tone) = req.test_tone {
+        state.set_test_tone(tone);
+    }
+
+    let mut device_changed = false;
+    if let Some(raw_dev) = req.selected_device_id {
+        let trimmed = raw_dev.trim();
+        let clean = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        let mut guard = state.selected_device_id.write().await;
+        if *guard != clean {
+            *guard = clean;
+            device_changed = true;
+        }
+    }
+
+    if latency_changed || device_changed || follow_changed || quality_changed {
+        let lat = state.get_global_latency_ms();
+        let follow = state.get_follow_system_volume();
+        let quality = state.get_audio_quality();
+        let dev = state.selected_device_id.read().await.clone();
+        state.save_global_config(lat, follow, quality, dev);
+    }
+
+    if device_changed {
+        let next = *state.device_reload_tx.borrow() + 1;
+        let _ = state.device_reload_tx.send(next);
+    }
+
+    if latency_changed {
+        let lat = state.get_global_latency_ms();
+        let clients = state.clients.read().await;
+        for client in clients.values() {
+            let msg = serde_json::json!({
+                "type": "config",
+                "config": client.settings,
+                "globalLatencyMs": lat
+            });
+            let _ = client.cmd_tx.send(msg.to_string());
+        }
+    }
+
+    state.notify_host();
+    Json(state.snapshot().await)
+}
+
+#[derive(Deserialize)]
+struct DeviceUpdateReq {
+    name: Option<String>,
+    channel_mode: Option<ChannelMode>,
+    volume: Option<f32>,
+    muted: Option<bool>,
+    offset_ms: Option<f64>,
+}
+
+async fn api_update_device(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<DeviceUpdateReq>,
+) -> Result<Json<HostSnapshot>, StatusCode> {
+    let lat = state.get_global_latency_ms();
+    let updated_msg;
+    {
+        let mut clients = state.clients.write().await;
+        let client = clients.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
+        if let Some(name) = req.name {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                client.name = trimmed.chars().take(40).collect();
+                client.settings.name = client.name.clone();
+            }
+        }
+        if let Some(ch) = req.channel_mode {
+            client.settings.channel_mode = ch;
+        }
+        if let Some(vol) = req.volume {
+            client.settings.volume = vol.clamp(0.0, 1.5);
+        }
+        if let Some(muted) = req.muted {
+            client.settings.muted = muted;
+        }
+        if let Some(off) = req.offset_ms {
+            client.settings.offset_ms = off.clamp(-200.0, 200.0);
+        }
+        state.save_device_settings(&id, &client.settings);
+        updated_msg = serde_json::json!({
+            "type": "config",
+            "config": client.settings,
+            "globalLatencyMs": lat
+        })
+        .to_string();
+        let _ = client.cmd_tx.send(updated_msg);
+    }
+
+    state.notify_host();
+    Ok(Json(state.snapshot().await))
+}
+
+async fn ws_audio_upgrade(
+    ws: WebSocketUpgrade,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_audio_socket(socket, addr, state))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ClientIncoming {
+    Hello {
+        #[serde(rename = "deviceId")]
+        device_id: Option<String>,
+        name: Option<String>,
+        ua: Option<String>,
+        #[serde(rename = "outputLatencyMs")]
+        output_latency_ms: Option<f64>,
+    },
+    Ping {
+        t0: f64,
+    },
+    Stats {
+        #[serde(rename = "rttMs")]
+        rtt_ms: Option<f64>,
+        #[serde(rename = "jitterMs")]
+        jitter_ms: Option<f64>,
+        #[serde(rename = "bufferMs")]
+        buffer_ms: Option<f64>,
+        #[serde(rename = "driftMs")]
+        drift_ms: Option<f64>,
+        underruns: Option<u64>,
+        playing: Option<bool>,
+        #[serde(rename = "outputLatencyMs")]
+        output_latency_ms: Option<f64>,
+    },
+    ClientConfig {
+        channel_mode: Option<ChannelMode>,
+        volume: Option<f32>,
+        muted: Option<bool>,
+    },
+}
+
+fn friendly_device_name(ua: &str) -> String {
+    let lower = ua.to_lowercase();
+    if lower.contains("iphone") {
+        "iPhone 音响".to_string()
+    } else if lower.contains("ipad") {
+        "iPad 音响".to_string()
+    } else if lower.contains("android") {
+        "安卓手机音响".to_string()
+    } else if lower.contains("macintosh") {
+        "Mac 音响".to_string()
+    } else if lower.contains("windows") {
+        "Windows 电脑音响".to_string()
+    } else {
+        "无线音响设备".to_string()
+    }
+}
+
+async fn handle_audio_socket(socket: WebSocket, addr: SocketAddr, state: Arc<AppState>) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
+    let mut audio_rx = state.audio_tx.subscribe();
+    let conn_seq = state.next_conn_seq();
+
+    let mut device_id = format!("dev-{}", conn_seq);
+    let ip = addr.ip().to_string();
+
+    // Register initial anonymous session in memory only; hello updates ID & saved settings
+    let default_settings = crate::config::DeviceSettings::default();
+    {
+        let mut clients = state.clients.write().await;
+        clients.insert(
+            device_id.clone(),
+            ClientSession {
+                id: device_id.clone(),
+                conn_seq,
+                name: default_settings.name.clone(),
+                ua: String::new(),
+                ip: ip.clone(),
+                playing: false,
+                rtt_ms: 0.0,
+                jitter_ms: 0.0,
+                buffer_ms: 0.0,
+                drift_ms: 0.0,
+                underruns: 0,
+                output_latency_ms: 0.0,
+                settings: default_settings,
+                cmd_tx: cmd_tx.clone(),
+            },
+        );
+    }
+
+    let writer = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                maybe_cmd = cmd_rx.recv() => {
+                    match maybe_cmd {
+                        Some(txt) => {
+                            if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                pkt_res = audio_rx.recv() => {
+                    match pkt_res {
+                        Ok(pkt) => {
+                            if ws_tx.send(Message::Binary(pkt)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            // Slow mobile Wi-Fi client: drop lagged frames rather than buffering latency
+                            continue;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = ws_rx.next().await {
+        match msg {
+            Message::Text(txt) => {
+                let Ok(parsed) = serde_json::from_str::<ClientIncoming>(&txt) else {
+                    continue;
+                };
+                match parsed {
+                    ClientIncoming::Hello {
+                        device_id: maybe_id,
+                        name,
+                        ua,
+                        output_latency_ms,
+                    } => {
+                        let ua_str = ua.unwrap_or_default();
+                        let clean_id: String = maybe_id
+                            .unwrap_or_else(|| device_id.clone())
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                            .take(48)
+                            .collect();
+                        let new_id = if clean_id.is_empty() {
+                            device_id.clone()
+                        } else {
+                            clean_id
+                        };
+
+                        let fallback_name = name
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| friendly_device_name(&ua_str));
+                        let settings = state.get_or_create_device_settings(&new_id, &fallback_name);
+
+                        {
+                            let mut clients = state.clients.write().await;
+                            if new_id != device_id {
+                                clients.remove(&device_id);
+                                device_id = new_id.clone();
+                            }
+                            clients.insert(
+                                device_id.clone(),
+                                ClientSession {
+                                    id: device_id.clone(),
+                                    conn_seq,
+                                    name: settings.name.clone(),
+                                    ua: ua_str,
+                                    ip: ip.clone(),
+                                    playing: false,
+                                    rtt_ms: 0.0,
+                                    jitter_ms: 0.0,
+                                    buffer_ms: 0.0,
+                                    drift_ms: 0.0,
+                                    underruns: 0,
+                                    output_latency_ms: output_latency_ms.unwrap_or(0.0),
+                                    settings: settings.clone(),
+                                    cmd_tx: cmd_tx.clone(),
+                                },
+                            );
+                        }
+
+                        let init_msg = serde_json::json!({
+                            "type": "init",
+                            "deviceId": device_id,
+                            "config": settings,
+                            "globalLatencyMs": state.get_global_latency_ms(),
+                            "serverNowMs": state.now_ms(),
+                        });
+                        let _ = cmd_tx.send(init_msg.to_string());
+                        state.notify_host();
+                    }
+                    ClientIncoming::Ping { t0 } => {
+                        let pong = serde_json::json!({
+                            "type": "pong",
+                            "t0": t0,
+                            "tServer": state.now_ms(),
+                        });
+                        let _ = cmd_tx.send(pong.to_string());
+                    }
+                    ClientIncoming::Stats {
+                        rtt_ms,
+                        jitter_ms,
+                        buffer_ms,
+                        drift_ms,
+                        underruns,
+                        playing,
+                        output_latency_ms,
+                    } => {
+                        let mut clients = state.clients.write().await;
+                        if let Some(c) = clients.get_mut(&device_id) {
+                            if let Some(v) = rtt_ms {
+                                c.rtt_ms = v;
+                            }
+                            if let Some(v) = jitter_ms {
+                                c.jitter_ms = v;
+                            }
+                            if let Some(v) = buffer_ms {
+                                c.buffer_ms = v;
+                            }
+                            if let Some(v) = drift_ms {
+                                c.drift_ms = v;
+                            }
+                            if let Some(v) = underruns {
+                                c.underruns = v;
+                            }
+                            if let Some(v) = playing {
+                                c.playing = v;
+                            }
+                            if let Some(v) = output_latency_ms {
+                                c.output_latency_ms = v;
+                            }
+                        }
+                    }
+                    ClientIncoming::ClientConfig {
+                        channel_mode,
+                        volume,
+                        muted,
+                    } => {
+                        let lat = state.get_global_latency_ms();
+                        let mut clients = state.clients.write().await;
+                        if let Some(c) = clients.get_mut(&device_id) {
+                            if let Some(ch) = channel_mode {
+                                c.settings.channel_mode = ch;
+                            }
+                            if let Some(vol) = volume {
+                                c.settings.volume = vol.clamp(0.0, 1.5);
+                            }
+                            if let Some(m) = muted {
+                                c.settings.muted = m;
+                            }
+                            state.save_device_settings(&device_id, &c.settings);
+                            let msg = serde_json::json!({
+                                "type": "config",
+                                "config": c.settings,
+                                "globalLatencyMs": lat,
+                            });
+                            let _ = cmd_tx.send(msg.to_string());
+                        }
+                        drop(clients);
+                        state.notify_host();
+                    }
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+
+    writer.abort();
+    {
+        let mut clients = state.clients.write().await;
+        if let Some(existing) = clients.get(&device_id) {
+            if existing.conn_seq == conn_seq {
+                clients.remove(&device_id);
+            }
+        }
+    }
+    state.notify_host();
+}
+
+async fn ws_host_upgrade(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
+    ws.on_upgrade(move |socket| handle_host_socket(socket, state))
+}
+
+async fn handle_host_socket(mut socket: WebSocket, state: Arc<AppState>) {
+    let mut rx = state.host_tx.subscribe();
+    let mut ticker = tokio::time::interval(Duration::from_millis(250));
+
+    loop {
+        let snap = state.snapshot().await;
+        let Ok(json) = serde_json::to_string(&snap) else {
+            break;
+        };
+        if socket.send(Message::Text(json.into())).await.is_err() {
+            break;
+        }
+
+        tokio::select! {
+            _ = rx.recv() => {},
+            _ = ticker.tick() => {},
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    #[tokio::test]
+    async fn ws_ping_pong_and_config_sync() {
+        let cfg_path = std::env::temp_dir().join(format!(
+            "lan_speaker_ws_test_{}.json",
+            std::process::id()
+        ));
+        let state = Arc::new(AppState::new(0, cfg_path.clone(), AppConfig::default()));
+        let app = build_router(state.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let url = format!("ws://127.0.0.1:{}/ws/audio", addr.port());
+        let (mut ws, _) = connect_async(&url).await.expect("connect ws");
+
+        let hello = serde_json::json!({
+            "type": "hello",
+            "deviceId": "test-iphone-1",
+            "ua": "iPhone",
+            "outputLatencyMs": 12.0
+        });
+        ws.send(TMsg::Text(hello.to_string().into())).await.unwrap();
+
+        // Expect init message
+        let msg = ws.next().await.unwrap().unwrap();
+        let init_val: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        assert_eq!(init_val["type"], "init");
+        assert_eq!(init_val["deviceId"], "test-iphone-1");
+        assert_eq!(init_val["config"]["channel_mode"], "stereo");
+
+        // Send ping and expect pong
+        ws.send(TMsg::Text(r#"{"type":"ping","t0":777.5}"#.into()))
+            .await
+            .unwrap();
+        let pong_msg = ws.next().await.unwrap().unwrap();
+        let pong_val: serde_json::Value =
+            serde_json::from_str(pong_msg.to_text().unwrap()).unwrap();
+        assert_eq!(pong_val["type"], "pong");
+        assert_eq!(pong_val["t0"], 777.5);
+
+        // Update device channel to Left via API handler and verify live push
+        let _ = api_update_device(
+            State(state.clone()),
+            Path("test-iphone-1".to_string()),
+            Json(DeviceUpdateReq {
+                name: Some("左箱 iPhone".to_string()),
+                channel_mode: Some(ChannelMode::Left),
+                volume: Some(0.9),
+                muted: Some(false),
+                offset_ms: Some(-3.0),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let cfg_msg = ws.next().await.unwrap().unwrap();
+        let cfg_val: serde_json::Value =
+            serde_json::from_str(cfg_msg.to_text().unwrap()).unwrap();
+        assert_eq!(cfg_val["type"], "config");
+        assert_eq!(cfg_val["config"]["channel_mode"], "left");
+        assert_eq!(cfg_val["config"]["name"], "左箱 iPhone");
+
+        // Verify selected_device_id set & reset via empty string back to auto mode (None)
+        let snap1 = api_update_global(
+            State(state.clone()),
+            Json(GlobalUpdateReq {
+                global_latency_ms: None,
+                test_tone: None,
+                selected_device_id: Some("dev-xyz".to_string()),
+                follow_system_volume: None,
+                audio_quality: Some(AudioQuality::Adpcm),
+            }),
+        )
+        .await
+        .0;
+        assert_eq!(snap1.selected_device_id.as_deref(), Some("dev-xyz"));
+        assert_eq!(snap1.audio_quality, AudioQuality::Adpcm);
+
+        let snap2 = api_update_global(
+            State(state.clone()),
+            Json(GlobalUpdateReq {
+                global_latency_ms: None,
+                test_tone: None,
+                selected_device_id: Some(String::new()),
+                follow_system_volume: Some(false),
+                audio_quality: Some(AudioQuality::Pcm24),
+            }),
+        )
+        .await
+        .0;
+        assert_eq!(snap2.selected_device_id, None);
+        assert!(!snap2.follow_system_volume);
+        assert_eq!(snap2.audio_quality, AudioQuality::Pcm24);
+
+        let _ = ws.close(None).await;
+        server_handle.abort();
+        let _ = std::fs::remove_file(&cfg_path);
+    }
+}

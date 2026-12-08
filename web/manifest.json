@@ -1,0 +1,17 @@
+{
+  "name": "LanSpeaker 无线音响",
+  "short_name": "LanSpeaker",
+  "description": "超低延迟多设备局域网立体声音响接收端",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

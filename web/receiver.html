@@ -1,0 +1,1135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="LanSpeaker">
+  <meta name="theme-color" content="#0b0b0c">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <title>LanSpeaker 无线音响</title>
+  <style>
+    :root {
+      --bg: #0b0b0c;
+      --chassis: #131316;
+      --well: #0c0c0e;
+      --hairline: rgba(255, 255, 255, 0.08);
+      --text: #f4f4f2;
+      --muted: #8a8a93;
+      --dim: #55555d;
+      --accent: #ff5a1f;
+      --amber: #f59e0b;
+      --emerald: #22c55e;
+      --left-c: #38bdf8;
+      --right-c: #fb7185;
+      --stereo-c: #34d399;
+      --mono-c: #f59e0b;
+      --mono: "JetBrains Mono", "SF Mono", Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0;
+      min-height: 100dvh;
+      background: radial-gradient(600px 420px at 50% 0%, #1b1b20 0%, var(--bg) 68%);
+      color: var(--text);
+      font-family: var(--sans);
+      overscroll-behavior: none;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 440px;
+      margin: 0 auto;
+      padding: calc(14px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 100dvh;
+    }
+
+    .top {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 4px 2px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 9px;
+      font-weight: 700; font-size: 15px; letter-spacing: 0.3px;
+    }
+    .brand img { width: 26px; height: 26px; border-radius: 6px; }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-family: var(--mono); font-size: 11px;
+      padding: 5px 10px; border-radius: 999px;
+      background: var(--chassis); border: 1px solid var(--hairline);
+      color: var(--muted);
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+    .dot.warn { background: var(--amber); }
+
+    /* Hardware Speaker Unit */
+    .unit {
+      background: var(--chassis);
+      border: 1px solid var(--hairline);
+      border-top-color: rgba(255,255,255,0.12);
+      border-radius: 20px;
+      padding: 20px 16px 18px;
+      display: flex; flex-direction: column; align-items: center; text-align: center;
+      gap: 12px;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.5);
+    }
+    .dev-name {
+      font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: 0.3px;
+    }
+    .channel-badge {
+      font-size: 21px; font-weight: 800; letter-spacing: 0.8px;
+      padding: 7px 18px; border-radius: 10px;
+      background: rgba(52, 211, 153, 0.12);
+      color: var(--stereo-c);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      transition: all 0.2s ease;
+    }
+    .channel-badge.ch-left { background: rgba(56, 189, 248, 0.12); color: var(--left-c); border-color: rgba(56, 189, 248, 0.4); }
+    .channel-badge.ch-right { background: rgba(251, 113, 133, 0.12); color: var(--right-c); border-color: rgba(251, 113, 133, 0.4); }
+    .channel-badge.ch-mono { background: rgba(245, 158, 11, 0.12); color: var(--mono-c); border-color: rgba(245, 158, 11, 0.4); }
+
+    .fmt-tag {
+      font-family: var(--mono); font-size: 10px; color: var(--muted);
+      background: var(--well); border: 1px solid var(--hairline);
+      padding: 4px 10px; border-radius: 999px;
+      letter-spacing: 0.2px;
+    }
+
+    /* Circular Tactile Power Dial */
+    .dial-stage {
+      position: relative;
+      width: 158px; height: 158px;
+      display: flex; align-items: center; justify-content: center;
+      margin: 4px 0;
+    }
+    .dial-pulse {
+      position: absolute; inset: 0; border-radius: 50%;
+      border: 2px solid var(--accent);
+      opacity: 0.16;
+      transform: scale(0.92);
+      transition: transform 0.08s linear, opacity 0.08s linear;
+      pointer-events: none;
+    }
+    .power-btn {
+      position: relative;
+      width: 132px; height: 132px; border-radius: 50%;
+      border: 1px solid rgba(255,255,255,0.14);
+      background: radial-gradient(circle at 35% 30%, #2a2a30 0%, #141417 75%);
+      color: var(--text);
+      font-size: 15px; font-weight: 700; letter-spacing: 0.4px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+      cursor: pointer;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.65), inset 0 1px 1px rgba(255,255,255,0.15);
+      transition: transform 0.1s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .power-btn:active { transform: scale(0.96); }
+    .power-btn .p-led {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #3a3a42;
+      box-shadow: inset 0 1px 2px rgba(0,0,0,0.6);
+      transition: all 0.2s ease;
+    }
+    .power-btn.active {
+      border-color: rgba(255, 90, 31, 0.7);
+      box-shadow: 0 10px 30px rgba(255, 90, 31, 0.22), inset 0 1px 1px rgba(255,255,255,0.2);
+    }
+    .power-btn.active .p-led {
+      background: var(--accent);
+      box-shadow: 0 0 12px var(--accent), 0 0 4px #fff;
+    }
+
+    .meter-well {
+      width: 100%; height: 6px; border-radius: 999px;
+      background: var(--well); overflow: hidden; border: 1px solid var(--hairline);
+    }
+    .meter-fill {
+      height: 100%; width: 100%;
+      transform-origin: left center;
+      transform: scaleX(0);
+      background: linear-gradient(90deg, #22c55e, #f59e0b 75%, #ff5a1f);
+      will-change: transform;
+    }
+    .sub-hint { font-size: 11px; color: var(--dim); line-height: 1.45; }
+
+    /* Controls Card */
+    .card {
+      background: var(--chassis);
+      border: 1px solid var(--hairline);
+      border-top-color: rgba(255,255,255,0.1);
+      border-radius: 16px;
+      padding: 14px;
+      display: flex; flex-direction: column; gap: 11px;
+    }
+    .card-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11px; color: var(--muted); font-weight: 700; letter-spacing: 0.6px;
+    }
+    .card-head span:last-child { font-family: var(--mono); color: var(--dim); }
+
+    .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .seg button {
+      padding: 9px 4px; border-radius: 8px;
+      border: 1px solid var(--hairline); background: var(--well);
+      color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .seg button.active {
+      background: rgba(255, 90, 31, 0.16);
+      color: var(--text);
+      border-color: rgba(255, 90, 31, 0.6);
+    }
+
+    .vol-row { display: flex; align-items: center; gap: 10px; }
+    input[type="range"].fader {
+      -webkit-appearance: none; appearance: none;
+      flex: 1; height: 6px; border-radius: 3px;
+      background: var(--well); border: 1px solid var(--hairline); outline: none;
+    }
+    input[type="range"].fader::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: 20px; height: 24px; border-radius: 5px;
+      background: linear-gradient(180deg, #3c3c44 0%, #232328 100%);
+      border: 1px solid rgba(255,255,255,0.28);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+    }
+    .mute-btn {
+      padding: 7px 12px; border-radius: 8px;
+      border: 1px solid var(--hairline); background: var(--well);
+      color: var(--text); font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .mute-btn.muted { background: rgba(255, 90, 31, 0.2); border-color: var(--accent); color: #ffb296; }
+
+    .metrics {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center;
+    }
+    .metric {
+      background: var(--chassis); border: 1px solid var(--hairline); border-radius: 12px;
+      padding: 9px 6px;
+    }
+    .metric .val { font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+    .metric .lbl { font-size: 10px; color: var(--dim); margin-top: 2px; }
+
+    .tip {
+      font-size: 11px; color: var(--dim); text-align: center; line-height: 1.5;
+      margin-top: auto; padding-top: 4px;
+    }
+    .tip b { color: var(--muted); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="brand">
+      <img src="/icon.svg" alt="icon">
+      <span>LanSpeaker</span>
+    </div>
+    <div class="status-pill">
+      <span class="dot" id="connDot"></span>
+      <span id="connText">SYNC...</span>
+    </div>
+  </div>
+
+  <div class="unit">
+    <div class="dev-name" id="devName">无线音响设备</div>
+    <div class="channel-badge" id="channelBadge">立体声 L+R</div>
+    <div class="fmt-tag" id="fmtTag">AUDIO ENGINE READY</div>
+
+    <div class="dial-stage">
+      <div class="dial-pulse" id="dialPulse"></div>
+      <button class="power-btn" id="powerBtn">
+        <span class="p-led"></span>
+        <span id="powerTxt">开启音响</span>
+      </button>
+    </div>
+
+    <div class="meter-well"><div class="meter-fill" id="meterFill"></div></div>
+    <div class="sub-hint" id="subHint">轻触中央旋钮开启播放 · 支持主控台分配左/右声道</div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span>声道分配</span>
+      <span id="offsetHint">OFFSET 0 MS</span>
+    </div>
+    <div class="seg" id="chSeg">
+      <button data-ch="stereo">立体声</button>
+      <button data-ch="left">左声道 L</button>
+      <button data-ch="right">右声道 R</button>
+      <button data-ch="mono">单声道</button>
+    </div>
+    <div class="vol-row">
+      <button class="mute-btn" id="muteBtn">声音</button>
+      <input type="range" class="fader" id="volRange" min="0" max="150" value="100">
+      <span id="volText" style="min-width:42px;text-align:right;font-family:var(--mono);font-size:12px;font-weight:700;">100%</span>
+    </div>
+  </div>
+
+  <div class="metrics">
+    <div class="metric">
+      <div class="val" id="mRtt">-- ms</div>
+      <div class="lbl">网络往返 RTT</div>
+    </div>
+    <div class="metric">
+      <div class="val" id="mBuf">-- ms</div>
+      <div class="lbl">同步缓冲</div>
+    </div>
+    <div class="metric">
+      <div class="val" id="mUnderrun">0</div>
+      <div class="lbl">缺帧次数</div>
+    </div>
+  </div>
+
+  <div class="tip">
+    <b>添加到主屏幕</b> 下次即可一点直连 · iPhone 请确认侧边静音键未关闭媒体音量
+  </div>
+</div>
+
+<script>
+(() => {
+  const CH_LABELS = {
+    stereo: '立体声 L+R',
+    left: '左声道 L',
+    right: '右声道 R',
+    mono: '单声道 L+R'
+  };
+
+  function getDeviceId() {
+    let id = localStorage.getItem('lan_speaker_device_id');
+    if (!id) {
+      if (window.crypto && crypto.randomUUID) {
+        id = crypto.randomUUID();
+      } else {
+        id = 'dev-' + Math.random().toString(16).slice(2) + Date.now().toString(16);
+      }
+      localStorage.setItem('lan_speaker_device_id', id);
+    }
+    return id;
+  }
+
+  function isAppleMobile() {
+    return /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+
+  function hermite4(y0, y1, y2, y3, t) {
+    const c0 = y1;
+    const c1 = 0.5 * (y2 - y0);
+    const c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    return ((c3 * t + c2) * t + c1) * t + c0;
+  }
+
+  function softLimit(x) {
+    const a = Math.abs(x);
+    if (a <= 0.95) return x;
+    const excess = a - 0.95;
+    const limited = 0.95 + 0.049 * Math.tanh(excess / 0.049);
+    return x < 0 ? -limited : limited;
+  }
+
+  // Fallback continuous stereo ring-buffer engine (identical DSP to pcm-worklet.js)
+  class ScriptRingEngine {
+    constructor(ctx) {
+      this.CAP = 65536;
+      this.MASK = this.CAP - 1;
+      this.ringL = new Float32Array(this.CAP);
+      this.ringR = new Float32Array(this.CAP);
+      this.writeIdx = 4;
+      this.readPos = 4.0;
+      this.started = false;
+      this.fadeIn = 256;
+      this.fadeStartL = 0.0;
+      this.fadeStartR = 0.0;
+      this.lastL = 0.0;
+      this.lastR = 0.0;
+      this.lastSeq = -1;
+      this.lastWriteL = 0.0;
+      this.lastWriteR = 0.0;
+
+      this.streamSampleRate = 48000;
+      this.desiredAvailFrames = 2400;
+      this.channelMode = 'stereo';
+      this.volume = 1.0;
+      this.muted = false;
+      this.curGain = 1.0;
+
+      this.smoothedErrMs = 0.0;
+      this.adaptiveExtraMs = 0.0;
+      this.stableSamples = 0;
+      this.underruns = 0;
+      this.currentBufferMs = 0;
+
+      this.node = ctx.createScriptProcessor(1024, 0, 2);
+      this.node.onaudioprocess = (ev) => this._process(ev.outputBuffer, ctx.sampleRate);
+      this.node.connect(ctx.destination);
+    }
+
+    setConfig(cfg, desiredAvailFrames) {
+      if (cfg) {
+        if (typeof cfg.channel_mode === 'string') this.channelMode = cfg.channel_mode;
+        if (typeof cfg.volume === 'number') this.volume = cfg.volume;
+        if (typeof cfg.muted === 'boolean') this.muted = cfg.muted;
+      }
+      if (typeof desiredAvailFrames === 'number') {
+        this.desiredAvailFrames = Math.max(480, Math.min(16000, desiredAvailFrames));
+      }
+    }
+
+    _startFade() {
+      this.fadeStartL = this.lastL;
+      this.fadeStartR = this.lastR;
+      this.fadeIn = 0;
+    }
+
+    reset() {
+      this.ringL.fill(0);
+      this.ringR.fill(0);
+      this.writeIdx = 4;
+      this.readPos = 4.0;
+      this.started = false;
+      this.fadeIn = 256;
+      this.fadeStartL = 0.0;
+      this.fadeStartR = 0.0;
+      this.lastL = 0.0;
+      this.lastR = 0.0;
+      this.lastSeq = -1;
+      this.lastWriteL = 0.0;
+      this.lastWriteR = 0.0;
+      this.smoothedErrMs = 0.0;
+      this.adaptiveExtraMs = 0.0;
+      this.stableSamples = 0;
+    }
+
+    pushPcm(samples, streamSampleRate, desiredAvailFrames, streamResume, seq) {
+      if (streamSampleRate > 0) this.streamSampleRate = streamSampleRate;
+      this.desiredAvailFrames = Math.max(480, Math.min(16000, desiredAvailFrames));
+      const frames = samples.length >> 1;
+      if (frames <= 0) return;
+
+      let avail = this.writeIdx - this.readPos;
+      if (streamResume && avail < 128) {
+        this.readPos = this.writeIdx;
+        this.started = false;
+        this._startFade();
+        avail = 0;
+      }
+      if (avail + frames >= this.CAP - 256) {
+        this.readPos = Math.max(4, this.writeIdx - Math.round(this.desiredAvailFrames));
+        this._startFade();
+      }
+
+      const hasGap = typeof seq === 'number' && this.lastSeq >= 0 && seq !== ((this.lastSeq + 1) >>> 0);
+      const spliceLen = hasGap ? Math.min(48, frames) : 0;
+      for (let i = 0; i < frames; i++) {
+        let l = samples[i * 2];
+        let r = samples[i * 2 + 1];
+        if (!Number.isFinite(l)) l = 0.0;
+        if (!Number.isFinite(r)) r = 0.0;
+        if (i < spliceLen) {
+          const t = (i + 1) / spliceLen;
+          l = this.lastWriteL * (1.0 - t) + l * t;
+          r = this.lastWriteR * (1.0 - t) + r * t;
+        }
+        const idx = this.writeIdx & this.MASK;
+        this.ringL[idx] = l;
+        this.ringR[idx] = r;
+        this.lastWriteL = l;
+        this.lastWriteR = r;
+        this.writeIdx++;
+      }
+      if (typeof seq === 'number') this.lastSeq = seq;
+
+      const minSafe = Math.round(this.streamSampleRate * 0.045);
+      const effDesired = Math.max(
+        minSafe,
+        Math.min(
+          Math.round(this.streamSampleRate * 0.26),
+          this.desiredAvailFrames + Math.round((this.adaptiveExtraMs / 1000.0) * this.streamSampleRate)
+        )
+      );
+      avail = this.writeIdx - this.readPos;
+      const maxSafe = effDesired + this.streamSampleRate * 0.12;
+      if (this.started && avail > maxSafe) {
+        this.readPos = this.writeIdx - Math.round(effDesired);
+        this._startFade();
+      }
+    }
+
+    _process(outBuf, outRate) {
+      const outL = outBuf.getChannelData(0);
+      const outR = outBuf.getChannelData(1);
+      const n = outL.length;
+      const MASK = this.MASK;
+
+      let avail = this.writeIdx - this.readPos;
+      const minSafe = Math.round(this.streamSampleRate * 0.045);
+      const effDesired = Math.max(
+        minSafe,
+        Math.min(
+          Math.round(this.streamSampleRate * 0.26),
+          this.desiredAvailFrames + Math.round((this.adaptiveExtraMs / 1000.0) * this.streamSampleRate)
+        )
+      );
+      const startThreshold = Math.max(minSafe, Math.round(effDesired * 0.9));
+
+      if (!this.started) {
+        if (avail >= startThreshold) {
+          this.started = true;
+          this._startFade();
+          this.smoothedErrMs = 0.0;
+        } else {
+          for (let i = 0; i < n; i++) {
+            this.lastL *= 0.92;
+            this.lastR *= 0.92;
+            outL[i] = this.lastL;
+            outR[i] = this.lastR;
+          }
+          this.currentBufferMs = Math.max(0, (avail / this.streamSampleRate) * 1000.0);
+          return;
+        }
+      }
+
+      const errFrames = avail - effDesired;
+      const errMs = (errFrames / this.streamSampleRate) * 1000.0;
+      this.smoothedErrMs = this.smoothedErrMs * 0.985 + errMs * 0.015;
+
+      let adj = 1.0;
+      if (Math.abs(this.smoothedErrMs) > 6.0) {
+        adj = Math.min(1.004, Math.max(0.996, 1.0 + this.smoothedErrMs * 0.00025));
+      }
+
+      this.stableSamples += n;
+      if (this.stableSamples > outRate * 10 && this.adaptiveExtraMs > 0) {
+        this.adaptiveExtraMs = Math.max(0, this.adaptiveExtraMs - (n / outRate) * 0.25);
+      }
+
+      const step = (this.streamSampleRate / outRate) * adj;
+      const exact1to1 = step === 1.0 && Math.abs(this.readPos - Math.round(this.readPos)) < 1e-6;
+      const targetGain = this.muted ? 0.0 : this.volume;
+      const mode = this.channelMode;
+
+      for (let i = 0; i < n; i++) {
+        if (this.writeIdx - this.readPos < 6) {
+          this.started = false;
+          this.underruns++;
+          this.adaptiveExtraMs = Math.min(45, this.adaptiveExtraMs + 10);
+          this.stableSamples = 0;
+          for (let j = i; j < n; j++) {
+            this.lastL *= 0.92;
+            this.lastR *= 0.92;
+            outL[j] = this.lastL;
+            outR[j] = this.lastR;
+          }
+          break;
+        }
+
+        let l, r;
+        if (exact1to1) {
+          const idx = Math.round(this.readPos) & MASK;
+          l = this.ringL[idx];
+          r = this.ringR[idx];
+          this.readPos = Math.round(this.readPos) + 1;
+        } else {
+          const i0 = Math.floor(this.readPos);
+          const t = this.readPos - i0;
+          l = hermite4(
+            this.ringL[(i0 - 1) & MASK],
+            this.ringL[i0 & MASK],
+            this.ringL[(i0 + 1) & MASK],
+            this.ringL[(i0 + 2) & MASK],
+            t
+          );
+          r = hermite4(
+            this.ringR[(i0 - 1) & MASK],
+            this.ringR[i0 & MASK],
+            this.ringR[(i0 + 1) & MASK],
+            this.ringR[(i0 + 2) & MASK],
+            t
+          );
+          this.readPos += step;
+        }
+
+        let ol, or;
+        if (mode === 'left') {
+          ol = l; or = l;
+        } else if (mode === 'right') {
+          ol = r; or = r;
+        } else if (mode === 'mono') {
+          const m = (l + r) * 0.5;
+          ol = m; or = m;
+        } else {
+          ol = l; or = r;
+        }
+
+        this.curGain += (targetGain - this.curGain) * 0.005;
+        ol *= this.curGain;
+        or *= this.curGain;
+
+        if (this.fadeIn < 256) {
+          const f = 0.5 - 0.5 * Math.cos(Math.PI * (this.fadeIn / 256.0));
+          ol = this.fadeStartL * (1.0 - f) + ol * f;
+          or = this.fadeStartR * (1.0 - f) + or * f;
+          this.fadeIn++;
+        }
+
+        ol = softLimit(ol);
+        or = softLimit(or);
+        this.lastL = ol;
+        this.lastR = or;
+        outL[i] = ol;
+        outR[i] = or;
+      }
+
+      this.currentBufferMs = Math.max(0, ((this.writeIdx - this.readPos) / this.streamSampleRate) * 1000.0);
+    }
+  }
+
+  const deviceId = getDeviceId();
+  let ws = null;
+  let audioCtx = null;
+  let workletNode = null;
+  let scriptEngine = null;
+  let engineLabel = '连续环形缓冲';
+  let silentAudio = null;
+  let wakeLock = null;
+  let isPlaying = false;
+
+  let globalLatencyMs = 50;
+  let config = {
+    name: '无线音响设备',
+    channel_mode: 'stereo',
+    volume: 1.0,
+    muted: false,
+    offset_ms: 0.0
+  };
+
+  let syncSamples = [];
+  let clockOffsetMs = 0;
+  let clockSynced = false;
+  let rttMs = 0;
+  let jitterMs = 0;
+  let lastRtt = 0;
+  let pingCount = 0;
+  let pingTimer = null;
+
+  let streamSampleRate = 48000;
+  let streamCodecId = -1;
+  let currentBufferMs = 0;
+  const CODEC_LABELS = [
+    '32-bit 母带 (3.1M)',
+    '24-bit 无损 (2.3M)',
+    '16-bit CD无损 (1.5M)',
+    'IMA-ADPCM (384K)'
+  ];
+  const IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+  const IMA_STEP = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+  ];
+
+  function decodeAud2Payload(arrayBuf, view, codecId) {
+    if (codecId === 0) {
+      return new Float32Array(arrayBuf, 24);
+    }
+    if (codecId === 1) {
+      const n = Math.floor((arrayBuf.byteLength - 24) / 3);
+      const out = new Float32Array(n);
+      const bytes = new Uint8Array(arrayBuf, 24);
+      for (let i = 0; i < n; i++) {
+        const off = i * 3;
+        let v = bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16);
+        if (v & 0x800000) v |= ~0xffffff;
+        out[i] = v / 8388608.0;
+      }
+      return out;
+    }
+    if (codecId === 2) {
+      const n = Math.floor((arrayBuf.byteLength - 24) / 2);
+      const out = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        out[i] = view.getInt16(24 + i * 2, true) / 32768.0;
+      }
+      return out;
+    }
+    if (codecId === 3) {
+      if (arrayBuf.byteLength < 32) return null;
+      let predL = view.getInt16(24, true);
+      let idxL = Math.min(88, Math.max(0, view.getUint8(26)));
+      let predR = view.getInt16(28, true);
+      let idxR = Math.min(88, Math.max(0, view.getUint8(30)));
+      const nBytes = arrayBuf.byteLength - 32;
+      const out = new Float32Array((1 + nBytes) * 2);
+      out[0] = predL / 32768.0;
+      out[1] = predR / 32768.0;
+      for (let i = 0; i < nBytes; i++) {
+        const b = view.getUint8(32 + i);
+        const nl = b & 0x0f;
+        let step = IMA_STEP[idxL];
+        let diff = step >> 3;
+        if (nl & 4) diff += step;
+        if (nl & 2) diff += step >> 1;
+        if (nl & 1) diff += step >> 2;
+        predL += (nl & 8) ? -diff : diff;
+        if (predL > 32767) predL = 32767;
+        else if (predL < -32768) predL = -32768;
+        idxL += IMA_INDEX[nl];
+        if (idxL < 0) idxL = 0;
+        else if (idxL > 88) idxL = 88;
+
+        const nr = (b >> 4) & 0x0f;
+        step = IMA_STEP[idxR];
+        diff = step >> 3;
+        if (nr & 4) diff += step;
+        if (nr & 2) diff += step >> 1;
+        if (nr & 1) diff += step >> 2;
+        predR += (nr & 8) ? -diff : diff;
+        if (predR > 32767) predR = 32767;
+        else if (predR < -32768) predR = -32768;
+        idxR += IMA_INDEX[nr];
+        if (idxR < 0) idxR = 0;
+        else if (idxR > 88) idxR = 88;
+
+        out[(i + 1) * 2] = predL / 32768.0;
+        out[(i + 1) * 2 + 1] = predR / 32768.0;
+      }
+      return out;
+    }
+    return null;
+  }
+
+  let currentDriftMs = 0;
+  let underruns = 0;
+  let uiPeak = 0;
+
+  const connDot = document.getElementById('connDot');
+  const connText = document.getElementById('connText');
+  const devNameEl = document.getElementById('devName');
+  const channelBadge = document.getElementById('channelBadge');
+  const fmtTag = document.getElementById('fmtTag');
+  const powerBtn = document.getElementById('powerBtn');
+  const powerTxt = document.getElementById('powerTxt');
+  const dialPulse = document.getElementById('dialPulse');
+  const meterFill = document.getElementById('meterFill');
+  const subHint = document.getElementById('subHint');
+  const chSeg = document.getElementById('chSeg');
+  const volRange = document.getElementById('volRange');
+  const volText = document.getElementById('volText');
+  const muteBtn = document.getElementById('muteBtn');
+  const offsetHint = document.getElementById('offsetHint');
+  const mRtt = document.getElementById('mRtt');
+  const mBuf = document.getElementById('mBuf');
+  const mUnderrun = document.getElementById('mUnderrun');
+
+  function desiredFramesFor(sr) {
+    const minSafeMs = workletNode ? 25 : 45;
+    const targetMs = Math.min(260, Math.max(minSafeMs, globalLatencyMs + (config.offset_ms || 0)));
+    return Math.round((sr * targetMs) / 1000.0);
+  }
+
+  function pushConfigToEngine() {
+    const desired = desiredFramesFor(streamSampleRate);
+    if (workletNode) {
+      workletNode.port.postMessage({
+        type: 'cfg',
+        channelMode: config.channel_mode || 'stereo',
+        volume: config.volume ?? 1.0,
+        muted: !!config.muted,
+        desiredAvailFrames: desired
+      });
+    }
+    if (scriptEngine) {
+      scriptEngine.setConfig(config, desired);
+    }
+  }
+
+  function updateUI() {
+    devNameEl.textContent = config.name || '无线音响设备';
+    channelBadge.textContent = CH_LABELS[config.channel_mode] || '立体声 L+R';
+    channelBadge.className = 'channel-badge ch-' + (config.channel_mode || 'stereo');
+    offsetHint.textContent = `OFFSET ${config.offset_ms >= 0 ? '+' : ''}${Math.round(config.offset_ms)} MS`;
+
+    chSeg.querySelectorAll('button').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.ch === config.channel_mode);
+    });
+
+    const volPct = Math.round((config.volume ?? 1.0) * 100);
+    volRange.value = volPct;
+    volText.textContent = volPct + '%';
+    muteBtn.classList.toggle('muted', !!config.muted);
+    muteBtn.textContent = config.muted ? '已静音' : '声音';
+
+    pushConfigToEngine();
+  }
+
+  function makeSilentStereo48kWavUrl() {
+    const sampleRate = 48000;
+    const channels = 2;
+    const numFrames = 24000;
+    const dataBytes = numFrames * channels * 2;
+    const buf = new ArrayBuffer(44 + dataBytes);
+    const v = new DataView(buf);
+    const str = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+    str(0, 'RIFF');
+    v.setUint32(4, 36 + dataBytes, true);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, channels, true);
+    v.setUint32(24, sampleRate, true);
+    v.setUint32(28, sampleRate * channels * 2, true);
+    v.setUint16(32, channels * 2, true);
+    v.setUint16(34, 16, true);
+    str(36, 'data');
+    v.setUint32(40, dataBytes, true);
+    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  }
+
+  async function acquireWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    } catch (_) {}
+  }
+
+  async function initAudioEngine() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!audioCtx) {
+      audioCtx = new Ctx({ latencyHint: 'interactive' });
+    }
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume();
+    }
+
+    if (!workletNode && !scriptEngine) {
+      if (window.isSecureContext && audioCtx.audioWorklet) {
+        try {
+          await audioCtx.audioWorklet.addModule('/pcm-worklet.js');
+          workletNode = new AudioWorkletNode(audioCtx, 'lan-speaker-worklet', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2]
+          });
+          workletNode.port.onmessage = (ev) => {
+            const d = ev.data;
+            if (!d) return;
+            currentBufferMs = d.bufferMs ?? currentBufferMs;
+            currentDriftMs = d.driftMs ?? currentDriftMs;
+            if (typeof d.underruns === 'number') {
+              underruns = d.underruns;
+              mUnderrun.textContent = String(underruns);
+            }
+          };
+          workletNode.connect(audioCtx.destination);
+          engineLabel = 'AudioWorklet';
+        } catch (_) {
+          workletNode = null;
+        }
+      }
+
+      if (!workletNode) {
+        scriptEngine = new ScriptRingEngine(audioCtx);
+        engineLabel = '连续环形缓冲';
+      }
+    }
+
+    if (workletNode) workletNode.port.postMessage({ type: 'reset' });
+    if (scriptEngine) scriptEngine.reset();
+    pushConfigToEngine();
+  }
+
+  async function toggleAudio() {
+    if (!isPlaying) {
+      try {
+        if ('audioSession' in navigator) {
+          try { navigator.audioSession.type = 'playback'; } catch (_) {}
+        }
+        await initAudioEngine();
+
+        if (isAppleMobile()) {
+          if (!silentAudio) {
+            silentAudio = new Audio(makeSilentStereo48kWavUrl());
+            silentAudio.loop = true;
+            silentAudio.playsInline = true;
+            silentAudio.volume = 0.01;
+          }
+          silentAudio.play().catch(() => {});
+        }
+        acquireWakeLock();
+
+        isPlaying = true;
+        powerBtn.classList.add('active');
+        powerTxt.textContent = '运行中';
+        const cLabel = CODEC_LABELS[streamCodecId] || 'PCM';
+        fmtTag.textContent = `${streamSampleRate} Hz · ${cLabel} · ${engineLabel}`;
+        subHint.textContent = `目标延迟 ${globalLatencyMs} ms · 自动时钟同步中`;
+        sendStats();
+      } catch (e) {
+        subHint.textContent = '音频初始化失败: ' + e.message;
+      }
+    } else {
+      isPlaying = false;
+      if (silentAudio) silentAudio.pause();
+      if (workletNode) workletNode.port.postMessage({ type: 'reset' });
+      if (scriptEngine) scriptEngine.reset();
+      if (audioCtx && audioCtx.state === 'running') {
+        audioCtx.suspend().catch(() => {});
+      }
+      if (wakeLock) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+      powerBtn.classList.remove('active');
+      powerTxt.textContent = '开启音响';
+      subHint.textContent = '已暂停 · 轻触中央旋钮立即恢复';
+      sendStats();
+    }
+  }
+
+  powerBtn.addEventListener('click', toggleAudio);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && isPlaying) {
+      acquireWakeLock();
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+    }
+  });
+
+  function sendClientConfig(patch) {
+    Object.assign(config, patch);
+    updateUI();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'client_config', ...patch }));
+    }
+  }
+
+  chSeg.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-ch]');
+    if (!btn) return;
+    sendClientConfig({ channel_mode: btn.dataset.ch });
+  });
+
+  volRange.addEventListener('input', () => {
+    const v = Number(volRange.value) / 100.0;
+    sendClientConfig({ volume: v, muted: false });
+  });
+
+  muteBtn.addEventListener('click', () => {
+    sendClientConfig({ muted: !config.muted });
+  });
+
+  function recordPong(t0, tServer) {
+    const t1 = performance.now();
+    const rtt = Math.max(0.1, t1 - t0);
+    const offset = tServer - (t0 + rtt * 0.5);
+    if (lastRtt > 0) {
+      jitterMs = jitterMs * 0.8 + Math.abs(rtt - lastRtt) * 0.2;
+    }
+    lastRtt = rtt;
+
+    syncSamples.push({ rtt, offset });
+    if (syncSamples.length > 16) syncSamples.shift();
+
+    const sortedByRtt = [...syncSamples].sort((a, b) => a.rtt - b.rtt);
+    const best = sortedByRtt.slice(0, Math.min(6, sortedByRtt.length));
+    const offsets = best.map(s => s.offset).sort((a, b) => a - b);
+    const medianOffset = offsets[Math.floor(offsets.length / 2)];
+
+    if (!clockSynced) {
+      clockOffsetMs = medianOffset;
+      clockSynced = true;
+    } else if (Math.abs(medianOffset - clockOffsetMs) > 40) {
+      clockOffsetMs = medianOffset;
+    } else {
+      clockOffsetMs = clockOffsetMs * 0.85 + medianOffset * 0.15;
+    }
+    rttMs = best[0].rtt;
+    mRtt.textContent = rttMs.toFixed(1) + ' ms';
+  }
+
+  function handleBinaryAudio(arrayBuf) {
+    if (!isPlaying || !audioCtx) return;
+    if (arrayBuf.byteLength <= 24) return;
+
+    const view = new DataView(arrayBuf);
+    if (view.getUint8(0) !== 0x41 || view.getUint8(1) !== 0x55 ||
+        view.getUint8(2) !== 0x44 || view.getUint8(3) !== 0x32) {
+      return;
+    }
+
+    const seq = view.getUint32(4, true);
+    const sampleRate = view.getUint32(16, true);
+    const channels = view.getUint16(20, true);
+    const flags = view.getUint16(22, true);
+    if (channels !== 2 || sampleRate <= 0) return;
+
+    const codecId = (flags >> 8) & 0x03;
+    if (streamSampleRate !== sampleRate || streamCodecId !== codecId) {
+      streamSampleRate = sampleRate;
+      streamCodecId = codecId;
+      const cLabel = CODEC_LABELS[codecId] || 'PCM';
+      fmtTag.textContent = `${streamSampleRate} Hz · ${cLabel} · ${engineLabel}`;
+    }
+
+    const pcmSamples = decodeAud2Payload(arrayBuf, view, codecId);
+    if (!pcmSamples || pcmSamples.length < 2) return;
+
+    let peak = 0;
+    for (let i = 0; i < pcmSamples.length; i += 8) {
+      const a = Math.abs(pcmSamples[i]);
+      if (a > peak) peak = a;
+    }
+    uiPeak = Math.max(uiPeak * 0.65, peak);
+
+    const minSafeMs = workletNode ? 25 : 45;
+    const desiredMs = Math.min(260, Math.max(minSafeMs, globalLatencyMs + (config.offset_ms || 0)));
+    const desiredAvailFrames = Math.round((sampleRate * desiredMs) / 1000.0);
+    const streamResume = (flags & 2) !== 0;
+
+    if (workletNode) {
+      const copy = new Float32Array(pcmSamples);
+      workletNode.port.postMessage(
+        {
+          type: 'pcm',
+          samples: copy,
+          streamSampleRate: sampleRate,
+          desiredAvailFrames,
+          streamResume,
+          seq
+        },
+        [copy.buffer]
+      );
+    } else if (scriptEngine) {
+      scriptEngine.pushPcm(pcmSamples, sampleRate, desiredAvailFrames, streamResume, seq);
+      currentBufferMs = scriptEngine.currentBufferMs;
+      currentDriftMs = scriptEngine.smoothedErrMs;
+      underruns = scriptEngine.underruns;
+      mUnderrun.textContent = String(underruns);
+    }
+  }
+
+  function sendStats() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const hwMs = audioCtx ? ((audioCtx.outputLatency || 0) + (audioCtx.baseLatency || 0)) * 1000.0 : 0;
+    ws.send(JSON.stringify({
+      type: 'stats',
+      rttMs: Number(rttMs.toFixed(2)),
+      jitterMs: Number(jitterMs.toFixed(2)),
+      bufferMs: Number(currentBufferMs.toFixed(1)),
+      driftMs: Number(currentDriftMs.toFixed(2)),
+      underruns,
+      playing: isPlaying,
+      outputLatencyMs: Number(hwMs.toFixed(1))
+    }));
+  }
+
+  function scheduleNextPing() {
+    if (pingTimer) clearTimeout(pingTimer);
+    const delay = pingCount < 8 ? 140 : 2000;
+    pingTimer = setTimeout(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        pingCount++;
+        ws.send(JSON.stringify({ type: 'ping', t0: performance.now() }));
+        scheduleNextPing();
+      }
+    }, delay);
+  }
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws/audio`);
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      connDot.className = 'dot ok';
+      connText.textContent = 'ONLINE';
+      syncSamples = [];
+      pingCount = 0;
+      const hwMs = audioCtx ? ((audioCtx.outputLatency || 0) + (audioCtx.baseLatency || 0)) * 1000.0 : 0;
+      ws.send(JSON.stringify({
+        type: 'hello',
+        deviceId,
+        ua: navigator.userAgent,
+        outputLatencyMs: hwMs
+      }));
+      ws.send(JSON.stringify({ type: 'ping', t0: performance.now() }));
+      scheduleNextPing();
+    };
+
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'pong') {
+            recordPong(msg.t0, msg.tServer);
+          } else if (msg.type === 'init' || msg.type === 'config') {
+            if (msg.config) config = msg.config;
+            if (typeof msg.globalLatencyMs === 'number') globalLatencyMs = msg.globalLatencyMs;
+            updateUI();
+            if (isPlaying) {
+              subHint.textContent = `目标延迟 ${globalLatencyMs} ms · 自动时钟同步中`;
+            }
+          }
+        } catch (_) {}
+      } else if (ev.data instanceof ArrayBuffer) {
+        handleBinaryAudio(ev.data);
+      }
+    };
+
+    ws.onclose = () => {
+      connDot.className = 'dot warn';
+      connText.textContent = 'RECONNECT';
+      if (pingTimer) clearTimeout(pingTimer);
+      setTimeout(connect, 1200);
+    };
+
+    ws.onerror = () => {
+      try { ws.close(); } catch (_) {}
+    };
+  }
+
+  let uiMeterTick = 0;
+  setInterval(() => {
+    if (isPlaying) {
+      if (scriptEngine) {
+        currentBufferMs = scriptEngine.currentBufferMs;
+        currentDriftMs = scriptEngine.smoothedErrMs;
+      }
+      const s = Math.min(1, uiPeak * 1.3);
+      meterFill.style.transform = `scaleX(${s.toFixed(3)})`;
+      dialPulse.style.transform = `scale(${(0.92 + s * 0.16).toFixed(3)})`;
+      dialPulse.style.opacity = (0.18 + s * 0.52).toFixed(2);
+      if (++uiMeterTick % 3 === 0) {
+        mBuf.textContent = currentBufferMs.toFixed(0) + ' ms';
+      }
+      uiPeak *= 0.8;
+    } else {
+      meterFill.style.transform = 'scaleX(0)';
+      dialPulse.style.transform = 'scale(0.92)';
+      dialPulse.style.opacity = '0.12';
+      mBuf.textContent = '-- ms';
+    }
+  }, 85);
+
+  setInterval(sendStats, 1200);
+
+  updateUI();
+  connect();
+})();
+</script>
+</body>
+</html>

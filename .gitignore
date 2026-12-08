@@ -1,0 +1,7 @@
+/target
+LanSpeaker.exe
+LanSpeaker-*.zip
+*.zip
+lan-speaker-config.json
+*.log
+*.pdb
