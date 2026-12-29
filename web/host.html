@@ -463,7 +463,7 @@
             <code id="primaryUrl">http://...</code>
             <button class="hw-btn" id="copyBtn">复制</button>
           </div>
-          <div class="qr-note" id="qrNote">纯音响推荐 HTTP 免证书直连；需使用手机麦克风请切到 HTTPS。</div>
+          <div class="qr-note" id="qrNote">HTTP 可直接播放。需要屏幕常亮或使用手机麦克风时，请选择 HTTPS。</div>
           <div class="extra-urls" id="extraUrls"></div>
         </div>
       </section>
@@ -695,8 +695,8 @@
     qrSvg.innerHTML = isHttps ? infoData.https_qr_svg : infoData.qr_svg;
     qrBadge.textContent = isHttps ? 'HTTPS MIC' : 'HTTP LAN';
     qrNote.textContent = isHttps
-      ? '自签名 HTTPS 供手机浏览器调用麦克风；首次打开如提示风险，点“高级 → 继续访问”即可。'
-      : '纯音响推荐 HTTP 免证书直连；需使用手机麦克风请切到 HTTPS。';
+      ? '麦克风和屏幕常亮需要浏览器认可的 HTTPS 连接。首次连接可能显示自签名证书提示。'
+      : 'HTTP 可直接播放。需要屏幕常亮或使用手机麦克风时，请选择 HTTPS。';
     qrTabs.querySelectorAll('button[data-qr]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.qr === qrMode);
     });

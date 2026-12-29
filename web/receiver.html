@@ -283,6 +283,7 @@
 
     <div class="meter-well"><div class="meter-fill" id="meterFill"></div></div>
     <div class="sub-hint" id="subHint">轻触中央旋钮开启播放 · 支持主控台分配左/右声道</div>
+    <div class="sub-hint" id="wakeLockHint" role="status" hidden></div>
   </div>
 
   <div class="card">
@@ -318,8 +319,8 @@
     <div class="meter-well" style="margin-top:10px;"><div class="meter-fill" id="micMeterFill"></div></div>
     <div class="sub-hint" id="micHint" style="text-align:left;margin-top:6px;">将本设备实时作为电脑无线麦克风</div>
     <div class="https-notice" id="httpsNotice">
-      <span>浏览器要求 HTTPS 安全连接才允许调用麦克风。点击下方按钮一键切换（若提示证书风险，点“高级 → 继续访问”即可）。</span>
-      <button class="https-btn" id="goHttpsBtn">切换到 HTTPS 以启用麦克风</button>
+      <span id="httpsHint">麦克风和屏幕常亮需要浏览器认可的 HTTPS 连接。</span>
+      <button class="https-btn" id="goHttpsBtn">切换到 HTTPS</button>
     </div>
   </div>
 
@@ -663,6 +664,7 @@
   let engineLabel = '连续环形缓冲';
   let silentAudio = null;
   let wakeLock = null;
+  let wakeLockPending = false;
   let isPlaying = false;
 
   let globalLatencyMs = 50;
@@ -715,7 +717,9 @@
   const micAecBtn = document.getElementById('micAecBtn');
   const micMeterFill = document.getElementById('micMeterFill');
   const micHint = document.getElementById('micHint');
+  const wakeLockHint = document.getElementById('wakeLockHint');
   const httpsNotice = document.getElementById('httpsNotice');
+  const httpsHint = document.getElementById('httpsHint');
   const goHttpsBtn = document.getElementById('goHttpsBtn');
 
   function desiredFramesFor(sr) {
@@ -786,13 +790,60 @@
     return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
   }
 
-  async function acquireWakeLock() {
+  function shouldKeepScreenAwake() {
+    return (isPlaying || micActive) && document.visibilityState === 'visible';
+  }
+
+  function showWakeLockStatus(message) {
+    wakeLockHint.textContent = message;
+    wakeLockHint.hidden = !message;
+  }
+
+  async function updateWakeLock() {
+    if (!shouldKeepScreenAwake()) {
+      const lock = wakeLock;
+      wakeLock = null;
+      if (lock) lock.release().catch(() => {});
+      showWakeLockStatus('');
+      return;
+    }
+
+    if (!window.isSecureContext) {
+      showWakeLockStatus(location.protocol === 'https:'
+        ? '屏幕常亮不可用 · 浏览器未认可此 HTTPS 连接'
+        : '屏幕常亮不可用 · 请使用下方按钮切换到 HTTPS');
+      return;
+    }
+    if (!navigator.wakeLock) {
+      showWakeLockStatus('当前浏览器不支持屏幕常亮');
+      return;
+    }
+    if (wakeLock && !wakeLock.released) {
+      showWakeLockStatus('屏幕常亮已开启');
+      return;
+    }
+    if (wakeLockPending) return;
+
+    wakeLockPending = true;
+    showWakeLockStatus('正在申请屏幕常亮…');
     try {
-      if ('wakeLock' in navigator && !wakeLock) {
-        wakeLock = await navigator.wakeLock.request('screen');
-        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      const lock = await navigator.wakeLock.request('screen');
+      if (!shouldKeepScreenAwake()) {
+        lock.release().catch(() => {});
+        return;
       }
-    } catch (_) {}
+      wakeLock = lock;
+      lock.addEventListener('release', () => {
+        if (wakeLock !== lock) return;
+        wakeLock = null;
+        showWakeLockStatus(shouldKeepScreenAwake() ? '屏幕常亮已被系统关闭' : '');
+      });
+      showWakeLockStatus('屏幕常亮已开启');
+    } catch (_) {
+      showWakeLockStatus(shouldKeepScreenAwake() ? '屏幕常亮未开启 · 浏览器或系统拒绝了请求' : '');
+    } finally {
+      wakeLockPending = false;
+    }
   }
 
   async function initAudioEngine() {
@@ -858,9 +909,8 @@
           }
           silentAudio.play().catch(() => {});
         }
-        acquireWakeLock();
-
         isPlaying = true;
+        updateWakeLock();
         powerBtn.classList.add('active');
         powerTxt.textContent = '运行中';
         fmtTag.textContent = `${streamSampleRate} Hz · 32-bit Float 原声 · ${engineLabel}`;
@@ -871,15 +921,12 @@
       }
     } else {
       isPlaying = false;
+      updateWakeLock();
       if (silentAudio) silentAudio.pause();
       if (workletNode) workletNode.port.postMessage({ type: 'reset' });
       if (scriptEngine) scriptEngine.reset();
       if (audioCtx && audioCtx.state === 'running') {
         audioCtx.suspend().catch(() => {});
-      }
-      if (wakeLock) {
-        wakeLock.release().catch(() => {});
-        wakeLock = null;
       }
       powerBtn.classList.remove('active');
       powerTxt.textContent = '开启音响';
@@ -891,8 +938,8 @@
   powerBtn.addEventListener('click', toggleAudio);
 
   document.addEventListener('visibilitychange', () => {
+    updateWakeLock();
     if (document.visibilityState === 'visible' && isPlaying) {
-      acquireWakeLock();
       if (audioCtx && audioCtx.state === 'suspended') {
         audioCtx.resume().catch(() => {});
       }
@@ -1080,8 +1127,12 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
   let micWatchdog = null;
   let micFrameCount = 0;
 
-  if (!window.isSecureContext && location.protocol !== 'https:') {
+  if (!window.isSecureContext) {
     httpsNotice.style.display = 'flex';
+    if (location.protocol === 'https:') {
+      httpsHint.textContent = '浏览器未认可此 HTTPS 连接。请在系统浏览器中打开，并检查证书信任状态。';
+      goHttpsBtn.hidden = true;
+    }
   }
   goHttpsBtn.addEventListener('click', () => {
     location.href = `https://${location.hostname}:${httpsPort}/?did=${encodeURIComponent(deviceId)}`;
@@ -1144,6 +1195,7 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
 
   async function stopMic() {
     micActive = false;
+    updateWakeLock();
     pushConfigToEngine();
     micFrameCount = 0;
     if (micWatchdog) {
@@ -1225,7 +1277,7 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
   async function startMic() {
     if (!window.isSecureContext) {
       httpsNotice.style.display = 'flex';
-      micHint.textContent = '当前 HTTP 连接被浏览器限制调用麦克风，请点击下方切换到 HTTPS';
+      micHint.textContent = '浏览器要求安全连接才能调用麦克风';
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1291,6 +1343,7 @@ registerProcessor('lan-speaker-mic-worklet', LanSpeakerMicWorklet);
       }
 
       micActive = true;
+      updateWakeLock();
       pushConfigToEngine();
       notifyMicState(true);
       micBtn.classList.add('active');
