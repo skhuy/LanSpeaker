@@ -9,3 +9,6 @@ lan-speaker-cert.ips
 *.WebView2/
 *.log
 *.pdb
+/android/.gradle/
+/android/**/build/
+/android/local.properties

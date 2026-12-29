@@ -4,7 +4,7 @@ use crate::net::{discover_lan_ips, render_qr_svg};
 use crate::state::{AppState, ClientSession, HostSnapshot, TestToneMode};
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -32,6 +32,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/manifest.json", get(serve_manifest))
         .route("/icon.svg", get(serve_icon))
         .route("/api/info", get(api_info))
+        .route("/api/android-pairing", get(api_android_pairing))
         .route("/api/global", post(api_update_global))
         .route("/api/mic/install-vbcable", post(api_install_vbcable))
         .route("/api/devices/{id}", post(api_update_device))
@@ -119,6 +120,41 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<ApiInfoResponse> {
         https_qr_svg,
         snapshot,
     })
+}
+
+#[derive(Serialize)]
+struct AndroidPairingOption {
+    ip: String,
+    link: String,
+    qr_svg: String,
+}
+
+async fn api_android_pairing(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let host = headers.get(header::HOST).and_then(|value| value.to_str().ok());
+    let local_hosts = [format!("127.0.0.1:{}", state.port), format!("localhost:{}", state.port)];
+    if !peer.ip().is_loopback() || !local_hosts.iter().any(|local| Some(local.as_str()) == host) {
+        return (StatusCode::FORBIDDEN, "请在电脑本机打开 LanSpeaker 主控台").into_response();
+    }
+    let Some(pairing) = state.android_pairing.get() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "HTTPS 服务未启动，请检查端口占用后重启 LanSpeaker").into_response();
+    };
+    let options: Vec<_> = discover_lan_ips()
+        .into_iter()
+        .filter(|ip| ip != "127.0.0.1" && pairing.certificate_ips.contains(ip))
+        .map(|ip| {
+            let link = format!("https://{ip}:{}/#sha256={}", state.https_port, pairing.fingerprint);
+            let qr_svg = render_qr_svg(&link);
+            AndroidPairingOption { ip, link, qr_svg }
+        })
+        .collect();
+    if options.is_empty() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "请先连接局域网，再重启 LanSpeaker 以更新配对地址").into_response();
+    }
+    ([(header::CACHE_CONTROL, "no-store")], Json(options)).into_response()
 }
 
 #[derive(Deserialize)]

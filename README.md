@@ -1,12 +1,12 @@
 # LanSpeaker Studio — 超低延迟多设备局域网立体声音响 & 无线麦克风
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
-[![Version: v1.2.5](https://img.shields.io/badge/Version-v1.2.5-blue.svg)](../../releases/tag/v1.2.5)
+[![Version: v1.3.0](https://img.shields.io/badge/Version-v1.3.0-blue.svg)](https://github.com/skhuy/LanSpeaker/releases/tag/v1.3.0)
 ![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-blue.svg)
 ![Zero Mobile App](https://img.shields.io/badge/Client-iOS%20%2F%20Android%20%2F%20iPad%20%2F%20Browser-green.svg)
 
 把你手边的 **iPhone、安卓手机、iPad 平板或另一台电脑**，变成 Windows 电脑的 **超低延迟无线立体声音响** 与 **无线麦克风**：
-- **一键下载，解压即用**：Windows 端为单个绿色桌面应用（无黑框控制台）；手机/平板无需安装任何 App，扫码打开网页即可使用，支持添加到手机桌面一键直连。
+- **解压即用**：Windows 端是便携桌面应用；手机和平板可扫码打开网页，安卓用户也可安装原生 App。
 - **纯 32-bit Float 原声无损传输**：全程 32-bit IEEE 浮点无损音频管线，拒绝降码率量化失真，还原完整动态与细节。
 - **苹果端音频优化（v1.2.3）**：iPhone / iPad 及 macOS Safari 开麦时自动补偿播放响度，关麦后自动尝试恢复播放音频会话；单设备音响增益支持 `0–250%`。
 - **虚拟麦克风自动选择修复（v1.2.4）**：系统音频采集占用 `CABLE Input` 时，自动改选可用的 VB-Cable 第二输入 `CABLE In 16ch`；切换采集声卡后会即时重新匹配，不再出现默认虚拟麦不可用或误报未安装。
@@ -19,7 +19,7 @@
 
 ## 一、一键下载与快速使用（普通用户）
 
-1. 前往 **[Releases](../../releases)** 页面下载最新版 Windows 64 位压缩包。当前版本为 **[v1.2.5](../../releases/tag/v1.2.5)**，可直接下载 [LanSpeaker-v1.2.5-win64.zip](../../releases/download/v1.2.5/LanSpeaker-v1.2.5-win64.zip)。
+1. 从 **[v1.3.0 发布页](https://github.com/skhuy/LanSpeaker/releases/tag/v1.3.0)** 下载 [Windows 64 位 ZIP](https://github.com/skhuy/LanSpeaker/releases/download/v1.3.0/LanSpeaker-v1.3.0-win64.zip)。需要原生安卓端时，另行下载 [Android 试用 APK](https://github.com/skhuy/LanSpeaker/releases/download/v1.3.0/LanSpeaker-Android-0.1.2-debug.apk)。
 2. 解压到任意文件夹，直接双击 **`LanSpeaker.exe`** 即可弹出主控台窗口（无需安装任何运行库，基于 Windows 10/11 自带 WebView2）。
 3. **局域网放行**：如手机扫码打不开网页，右键解压目录中的 **`allow_firewall.ps1`** -> **「使用 PowerShell 运行」**，一键放行局域网端口 `8765`（HTTP 音响）与 `8766`（HTTPS 麦克风）。
 4. **手机一键接入**：
@@ -29,6 +29,8 @@
    - **添加到手机主屏幕**：iPhone Safari 点底部分享 ->「添加到主屏幕」；安卓浏览器点菜单 ->「添加到主屏幕 / 安装应用」。
 
 ---
+
+使用原生安卓 App 时，在新版 Windows 主控台选择「安卓 App」，再在手机 App 中点「扫描配对码」。二维码包含当前电脑的 HTTPS 地址和证书指纹。手机与电脑需要处于同一局域网。详见 [安卓端使用说明](android/README.md)。
 
 ## 二、组合成左右声道立体声音响
 
@@ -70,7 +72,7 @@
 | 关闭麦克风后音量仍异常 | v1.2.3 会自动尝试恢复播放会话；若设备未恢复，关闭并重新开启音响，必要时刷新 Safari 网页后重新连接。 |
 | Windows 通话软件开麦后其他声音变小 | 在 Windows「声音控制面板 → 通信」中选择「不执行任何操作」。此项与苹果端自身音频会话切换不同。 |
 
-> 升级旧版本时，请退出正在运行的旧版 LanSpeaker，完整解压并运行 v1.2.5，再刷新接收端页面或重新扫码。
+> 升级旧版本时，请退出正在运行的旧版 LanSpeaker，完整解压并运行新版，再刷新接收端页面或重新扫码。
 
 ---
 

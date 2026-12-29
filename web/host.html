@@ -353,7 +353,7 @@
     }
 
     .qr-tabs {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%;
+      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; width: 100%;
     }
     .qr-tab {
       padding: 7px 6px; border-radius: 7px; border: 1px solid var(--hairline);
@@ -457,7 +457,9 @@
           <div class="qr-tabs" id="qrTabs">
             <button class="qr-tab active" data-qr="http">音响模式 (HTTP)</button>
             <button class="qr-tab" data-qr="https">麦克风+音响 (HTTPS)</button>
+            <button class="qr-tab" data-qr="android">安卓 App</button>
           </div>
+          <select class="hw-select" id="pairingNetwork" aria-label="配对网卡地址" hidden></select>
           <div class="qr-plate" id="qrSvg"></div>
           <div class="url-bar">
             <code id="primaryUrl">http://...</code>
@@ -577,6 +579,9 @@
   let latestSnapshot = null;
   let infoData = null;
   let qrMode = 'http';
+  let androidPairing = [];
+  let androidPairingMessage = '';
+  let pairingRequest = 0;
   let currentQrUrl = '';
   const deviceCards = new Map();
 
@@ -589,6 +594,7 @@
   const qrBadge = document.getElementById('qrBadge');
   const qrTabs = document.getElementById('qrTabs');
   const qrNote = document.getElementById('qrNote');
+  const pairingNetwork = document.getElementById('pairingNetwork');
   const primaryUrlEl = document.getElementById('primaryUrl');
   const extraUrlsEl = document.getElementById('extraUrls');
   const copyBtn = document.getElementById('copyBtn');
@@ -688,25 +694,65 @@
   }
 
   function renderQrPanel() {
-    if (!infoData) return;
-    const isHttps = qrMode === 'https' && infoData.https_url;
-    currentQrUrl = isHttps ? infoData.https_url : infoData.primary_url;
-    primaryUrlEl.textContent = currentQrUrl;
-    qrSvg.innerHTML = isHttps ? infoData.https_qr_svg : infoData.qr_svg;
-    qrBadge.textContent = isHttps ? 'HTTPS MIC' : 'HTTP LAN';
-    qrNote.textContent = isHttps
-      ? '麦克风和屏幕常亮需要浏览器认可的 HTTPS 连接。首次连接可能显示自签名证书提示。'
-      : 'HTTP 可直接播放。需要屏幕常亮或使用手机麦克风时，请选择 HTTPS。';
+    if (!infoData && qrMode !== 'android') return;
+    const isAndroid = qrMode === 'android';
+    pairingNetwork.hidden = !isAndroid || androidPairing.length < 2;
+    if (isAndroid) {
+      const pairing = androidPairing.find(entry => entry.ip === pairingNetwork.value);
+      currentQrUrl = pairing?.link || '';
+      primaryUrlEl.textContent = currentQrUrl;
+      qrSvg.innerHTML = pairing?.qr_svg || '';
+      qrBadge.textContent = '安卓配对';
+      qrNote.textContent = pairing
+        ? '让手机连到同一局域网，在 LanSpeaker 安卓 App 内点「扫描配对码」。也可以复制链接。'
+        : androidPairingMessage;
+    } else {
+      const isHttps = qrMode === 'https' && infoData.https_url;
+      currentQrUrl = isHttps ? infoData.https_url : infoData.primary_url;
+      primaryUrlEl.textContent = currentQrUrl;
+      qrSvg.innerHTML = isHttps ? infoData.https_qr_svg : infoData.qr_svg;
+      qrBadge.textContent = isHttps ? 'HTTPS MIC' : 'HTTP LAN';
+      qrNote.textContent = isHttps
+        ? '麦克风和屏幕常亮需要浏览器认可的 HTTPS 连接。首次连接可能显示自签名证书提示。'
+        : 'HTTP 可直接播放。需要屏幕常亮或使用手机麦克风时，请选择 HTTPS。';
+    }
+    copyBtn.disabled = !currentQrUrl;
     qrTabs.querySelectorAll('button[data-qr]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.qr === qrMode);
     });
   }
 
+  async function loadAndroidPairing() {
+    const request = ++pairingRequest;
+    const previousIp = pairingNetwork.value;
+    androidPairing = [];
+    androidPairingMessage = '正在生成配对码…';
+    renderQrPanel();
+    try {
+      const response = await fetch('/api/android-pairing', { cache: 'no-store' });
+      if (!response.ok) {
+        throw new Error(response.status === 403 || response.status === 503
+          ? await response.text() : '无法生成配对码，请重试');
+      }
+      const options = await response.json();
+      if (request !== pairingRequest) return;
+      androidPairing = options;
+      pairingNetwork.replaceChildren(...options.map(entry => new Option(entry.ip, entry.ip)));
+      if (options.some(entry => entry.ip === previousIp)) pairingNetwork.value = previousIp;
+    } catch (error) {
+      if (request !== pairingRequest) return;
+      androidPairingMessage = error.message || '无法生成配对码，请重试';
+    }
+    renderQrPanel();
+  }
+
+  pairingNetwork.addEventListener('change', renderQrPanel);
   qrTabs.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-qr]');
     if (!btn) return;
     qrMode = btn.dataset.qr;
-    renderQrPanel();
+    if (qrMode === 'android') loadAndroidPairing();
+    else renderQrPanel();
   });
 
   copyBtn.addEventListener('click', async () => {
@@ -715,7 +761,13 @@
       await navigator.clipboard.writeText(currentQrUrl);
       copyBtn.textContent = '已复制';
       setTimeout(() => copyBtn.textContent = '复制', 1200);
-    } catch (_) {}
+    } catch (_) {
+      const range = document.createRange();
+      range.selectNodeContents(primaryUrlEl);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      qrNote.textContent = '链接已选中，按 Ctrl+C 复制。';
+    }
   });
 
   devSelect.addEventListener('change', () => {

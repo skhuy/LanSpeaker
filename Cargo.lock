@@ -1534,6 +1534,8 @@ dependencies = [
  "local-ip-address",
  "qrcode",
  "rcgen",
+ "ring",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "tao",

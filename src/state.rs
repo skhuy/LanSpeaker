@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tokio::sync::{broadcast, mpsc, watch, RwLock};
 
@@ -156,6 +156,7 @@ pub struct AppState {
     pub start_time: Instant,
     pub port: u16,
     pub https_port: u16,
+    pub android_pairing: OnceLock<AndroidPairing>,
     pub config_path: PathBuf,
     pub config: Mutex<AppConfig>,
     pub clients: RwLock<HashMap<String, ClientSession>>,
@@ -189,6 +190,11 @@ pub struct AppState {
     conn_counter: AtomicU32,
 }
 
+pub struct AndroidPairing {
+    pub fingerprint: String,
+    pub certificate_ips: Vec<String>,
+}
+
 impl AppState {
     pub fn new(port: u16, https_port: u16, config_path: PathBuf, config: AppConfig) -> Self {
         let (audio_tx, _) = broadcast::channel(128);
@@ -207,6 +213,7 @@ impl AppState {
             start_time: Instant::now(),
             port,
             https_port,
+            android_pairing: OnceLock::new(),
             config_path,
             config: Mutex::new(config),
             clients: RwLock::new(HashMap::new()),

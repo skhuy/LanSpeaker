@@ -1,10 +1,17 @@
 use rcgen::{
     date_time_ymd, CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose,
 };
+use rustls_pki_types::{pem::PemObject, CertificateDer};
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub fn certificate_fingerprint(cert_pem: &[u8]) -> Result<String, String> {
+    let certificate = CertificateDer::from_pem_slice(cert_pem).map_err(|e| e.to_string())?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, certificate.as_ref());
+    Ok(digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
 
 pub fn civil_from_days(z: i64) -> (i32, u8, u8) {
     let z = z + 719_468;

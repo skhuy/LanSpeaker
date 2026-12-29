@@ -1,0 +1,4 @@
+<resources>
+    <item name="server_address" type="id" />
+    <item name="certificate_fingerprint" type="id" />
+</resources>

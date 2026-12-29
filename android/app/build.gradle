@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+
+android {
+    namespace 'io.github.skhuy.lanspeaker'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.skhuy.lanspeaker'
+        minSdk 26
+        targetSdk 35
+        versionCode 3
+        versionName '0.1.2'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    if (providers.gradleProperty('includeLocalPairing').orNull == 'true') {
+        sourceSets.debug.assets.srcDir(layout.buildDirectory.dir('local-pairing'))
+    }
+}
+
+dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+}

@@ -13,7 +13,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use config::{default_config_path, load_from_path};
 use net::{discover_lan_ips, render_qr_terminal};
 use server::build_router;
-use state::AppState;
+use state::{AndroidPairing, AppState};
 use std::net::SocketAddr;
 use std::sync::{mpsc, Arc};
 use tao::dpi::LogicalSize;
@@ -157,6 +157,7 @@ fn main() {
 
     let ips = discover_lan_ips();
     let tls_pems = tls::load_or_generate_tls_pem(&cert_dir, &ips);
+    let certificate_ips = ips.clone();
 
     let (ready_tx, ready_rx) = mpsc::channel::<Result<u16, String>>();
     let server_state = state.clone();
@@ -181,28 +182,36 @@ fn main() {
                     }
                 };
                 let actual_port = std_listener.local_addr().map(|a| a.port()).unwrap_or(port);
-                let _ = ready_tx.send(Ok(actual_port));
-
-                if let Ok((cert_pem, key_pem)) = tls_pems {
-                    match RustlsConfig::from_pem(cert_pem, key_pem).await {
-                        Ok(tls_cfg) => {
-                            let https_addr: SocketAddr = ([0, 0, 0, 0], https_port).into();
-                            let https_app = build_router(server_state.clone())
-                                .into_make_service_with_connect_info::<SocketAddr>();
-                            tokio::spawn(async move {
-                                if let Err(e) = axum_server::bind_rustls(https_addr, tls_cfg)
-                                    .serve(https_app)
-                                    .await
-                                {
-                                    eprintln!("[tls] HTTPS 服务退出: {}", e);
-                                }
-                            });
-                        }
-                        Err(e) => eprintln!("[tls] TLS 配置初始化失败: {}", e),
+                let https = async {
+                    let (cert_pem, key_pem) = tls_pems?;
+                    let fingerprint = tls::certificate_fingerprint(&cert_pem)?;
+                    let config = RustlsConfig::from_pem(cert_pem, key_pem)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    let address = SocketAddr::from(([0, 0, 0, 0], https_port));
+                    let listener = std::net::TcpListener::bind(address)
+                        .map_err(|error| error.to_string())?;
+                    let server = axum_server::from_tcp_rustls(listener, config)
+                        .map_err(|error| error.to_string())?;
+                    Ok::<_, String>((server, fingerprint))
+                }.await;
+                match https {
+                    Ok((server, fingerprint)) => {
+                        let _ = server_state.android_pairing.set(AndroidPairing {
+                            fingerprint,
+                            certificate_ips,
+                        });
+                        let app = build_router(server_state.clone())
+                            .into_make_service_with_connect_info::<SocketAddr>();
+                        tokio::spawn(async move {
+                            if let Err(error) = server.serve(app).await {
+                                eprintln!("[tls] HTTPS 服务退出: {error}");
+                            }
+                        });
                     }
-                } else if let Err(e) = tls_pems {
-                    eprintln!("[tls] 自签证书生成失败: {}", e);
+                    Err(error) => eprintln!("[tls] HTTPS 服务未能启动: {error}"),
                 }
+                let _ = ready_tx.send(Ok(actual_port));
 
                 let app = build_router(server_state).into_make_service_with_connect_info::<SocketAddr>();
                 let listener = std_listener.tap_io(|tcp_stream| {
