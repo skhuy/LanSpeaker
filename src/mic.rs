@@ -246,8 +246,26 @@ fn encode_mono_to_native_render(
     }
 }
 
+fn vb_cable_input_priority(name: &str) -> Option<u8> {
+    // VB-Audio Virtual Cable exposes two playback endpoints: the standard
+    // "CABLE Input" and the auxiliary "CABLE In 16ch". Normalize whitespace
+    // and case so all Windows driver naming variants are recognized.
+    let normalized: String = name
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if normalized.contains("cablein16ch") {
+        Some(1)
+    } else if normalized.contains("cableinput") {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 pub fn is_vb_cable_input(name: &str) -> bool {
-    name.to_lowercase().contains("cable input")
+    vb_cable_input_priority(name).is_some()
 }
 
 pub fn is_voicemeeter_input(name: &str) -> bool {
@@ -259,12 +277,12 @@ pub fn is_voicemeeter_input(name: &str) -> bool {
 
 pub fn compute_mic_input_hint(active_mic_name: &str) -> String {
     let lower = active_mic_name.to_lowercase();
-    if lower.contains("cable input") {
+    if is_vb_cable_input(active_mic_name) {
         "CABLE Output (VB-Audio Virtual Cable)".to_string()
     } else if lower.contains("voicemeeter") {
         "Voicemeeter Out B1 / B2 / B3（需保持 Voicemeeter 运行并点亮对应轨 B1）".to_string()
     } else {
-        "未安装 VB-Cable 虚拟麦驱动（启用后将自动下载安装）".to_string()
+        "尚未选定虚拟麦克风输出，请在下方选择 VB-Cable / Voicemeeter 设备".to_string()
     }
 }
 
@@ -279,21 +297,23 @@ pub fn select_mic_candidate_id<'a>(
         }
     }
 
-    let mut vbcable_candidate: Option<&'a str> = None;
-    let mut voicemeeter_candidate: Option<&'a str> = None;
+    let mut best: Option<(u8, &'a str)> = None;
     for (id, name) in devices {
         if id == avoid_capture_id {
             continue;
         }
-        if is_vb_cable_input(name) {
-            if vbcable_candidate.is_none() {
-                vbcable_candidate = Some(id.as_str());
-            }
-        } else if is_voicemeeter_input(name) && voicemeeter_candidate.is_none() {
-            voicemeeter_candidate = Some(id.as_str());
+        let priority = if let Some(priority) = vb_cable_input_priority(name) {
+            priority
+        } else if is_voicemeeter_input(name) {
+            2
+        } else {
+            continue;
+        };
+        if best.map_or(true, |(best_priority, _)| priority < best_priority) {
+            best = Some((priority, id.as_str()));
         }
     }
-    vbcable_candidate.or(voicemeeter_candidate)
+    best.map(|(_, id)| id)
 }
 
 fn pick_mic_render_device(
@@ -628,7 +648,11 @@ fn mic_render_session(
         }
         {
             let mut active_name = state.active_mic_device_name.blocking_write();
-            *active_name = "未指定输出通道（请安装 VB-Cable 或在下方选择输出设备）".to_string();
+            *active_name = if preferred_id.is_none() {
+                "未找到可用的虚拟麦克风输出（请确认 VB-Cable 已安装，且可用的虚拟输入未被系统音频采集占用）".to_string()
+            } else {
+                "所选麦克风输出不可用，请在下方重新选择 CABLE Input / CABLE In 16ch / Voicemeeter".to_string()
+            };
         }
         state.set_mic_peak(0.0);
         state.notify_host();
@@ -777,8 +801,80 @@ mod tests {
             compute_mic_input_hint("CABLE Input (VB-Audio Virtual Cable) (48000 Hz)"),
             "CABLE Output (VB-Audio Virtual Cable)"
         );
+        assert_eq!(
+            compute_mic_input_hint("CABLE In 16ch (VB-Audio Virtual Cable) (48000 Hz)"),
+            "CABLE Output (VB-Audio Virtual Cable)"
+        );
+        assert_eq!(
+            compute_mic_input_hint("CABLE In 16 Ch (VB-Audio Virtual Cable)"),
+            "CABLE Output (VB-Audio Virtual Cable)"
+        );
         assert!(compute_mic_input_hint("Voicemeeter VAIO3 Input (48000 Hz)")
             .contains("Voicemeeter Out B1"));
         assert!(compute_mic_input_hint("未指定输出通道").contains("VB-Cable"));
+    }
+
+    #[test]
+    fn vbcable_16ch_is_used_when_standard_input_is_captured() {
+        // VB-Cable Driver Pack 46 exposes both endpoints. When Windows audio
+        // capture follows the default "CABLE Input", auto selection must use
+        // the auxiliary input instead of ending with no usable microphone.
+        let devices = vec![
+            (
+                "cable-input".to_string(),
+                "CABLE Input (VB-Audio Virtual Cable)".to_string(),
+            ),
+            (
+                "cable-16ch".to_string(),
+                "CABLE In 16ch (VB-Audio Virtual Cable)".to_string(),
+            ),
+            (
+                "voicemeeter".to_string(),
+                "Voicemeeter Input (VB-Audio Voicemeeter VAIO)".to_string(),
+            ),
+        ];
+
+        assert_eq!(
+            select_mic_candidate_id(&devices, None, "cable-input"),
+            Some("cable-16ch")
+        );
+        assert_eq!(
+            select_mic_candidate_id(&devices, None, "cable-16ch"),
+            Some("cable-input")
+        );
+        assert_eq!(
+            select_mic_candidate_id(&devices, None, "speakers"),
+            Some("cable-input")
+        );
+
+        let reversed = vec![devices[1].clone(), devices[0].clone()];
+        assert_eq!(
+            select_mic_candidate_id(&reversed, None, "speakers"),
+            Some("cable-input")
+        );
+
+        let no_16ch = vec![devices[0].clone(), devices[2].clone()];
+        assert_eq!(
+            select_mic_candidate_id(&no_16ch, None, "cable-input"),
+            Some("voicemeeter")
+        );
+        assert_eq!(
+            select_mic_candidate_id(&no_16ch, Some("cable-16ch"), "cable-input"),
+            Some("voicemeeter")
+        );
+        assert_eq!(
+            select_mic_candidate_id(&devices[..1], None, "cable-input"),
+            None
+        );
+    }
+
+    #[test]
+    fn vbcable_name_variants_are_recognized() {
+        assert!(is_vb_cable_input("CABLE Input (VB-Audio Virtual Cable)"));
+        assert!(is_vb_cable_input("CABLE In 16ch (VB-Audio Virtual Cable)"));
+        assert!(is_vb_cable_input("cable in 16 CH (VB-Audio Virtual Cable)"));
+        assert!(is_vb_cable_input("VB-Audio Virtual Cable: CABLE In16ch"));
+        assert!(!is_vb_cable_input("CABLE Output (VB-Audio Virtual Cable)"));
+        assert!(!is_vb_cable_input("扬声器 (Realtek(R) Audio)"));
     }
 }

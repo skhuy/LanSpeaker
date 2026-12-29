@@ -1,7 +1,7 @@
 # LanSpeaker Studio — 超低延迟多设备局域网立体声音响 & 无线麦克风
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
-[![Version: v1.2.3](https://img.shields.io/badge/Version-v1.2.3-blue.svg)](../../releases/tag/v1.2.3)
+[![Version: v1.2.4](https://img.shields.io/badge/Version-v1.2.4-blue.svg)](../../releases/tag/v1.2.4)
 ![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-blue.svg)
 ![Zero Mobile App](https://img.shields.io/badge/Client-iOS%20%2F%20Android%20%2F%20iPad%20%2F%20Browser-green.svg)
 
@@ -9,6 +9,7 @@
 - **一键下载，解压即用**：Windows 端为单个绿色桌面应用（无黑框控制台）；手机/平板无需安装任何 App，扫码打开网页即可使用，支持添加到手机桌面一键直连。
 - **纯 32-bit Float 原声无损传输**：全程 32-bit IEEE 浮点无损音频管线，拒绝降码率量化失真，还原完整动态与细节。
 - **苹果端音频优化（v1.2.3）**：iPhone / iPad 及 macOS Safari 开麦时自动补偿播放响度，关麦后自动尝试恢复播放音频会话；单设备音响增益支持 `0–250%`。
+- **虚拟麦克风自动选择修复（v1.2.4）**：系统音频采集占用 `CABLE Input` 时，自动改选可用的 VB-Cable 第二输入 `CABLE In 16ch`；切换采集声卡后会即时重新匹配，不再出现默认虚拟麦不可用或误报未安装。
 - **多设备人工组立体声**：支持同时连接多台手机/平板，在主控台零重连实时指定每台设备的 **左声道 (L)**、**右声道 (R)**、**立体声 (L+R)** 或 **单声道**，内置校准测试音与 `±1ms` 偏移微调消除重音。
 - **任意设备当无线麦克风（支持多麦混音）**：手机/平板/另一台电脑开启麦克风后，通过 **HTTPS** 实时向电脑传输 32-bit 浮点单声道音频，主控台支持总麦增益、单设备麦增益/静音、防自激啸叫保护；配合 **VB-Cable / Voicemeeter** 虚拟声卡即可直接被微信语音、OBS、会议软件等作为电脑麦克风使用。
 - **全声卡自动捕获 + Windows 系统音量联动**：自动跟踪 Windows 当前发声的声卡/虚拟通道，并实时响应 Windows 右下角任务栏音量滑块与静音按键。
@@ -17,7 +18,7 @@
 
 ## 一、一键下载与快速使用（普通用户）
 
-1. 前往 **[Releases](../../releases)** 页面下载最新版 Windows 64 位压缩包；当前版本为 **[v1.2.3](../../releases/tag/v1.2.3)**，点击直接下载 [LanSpeaker-v1.2.3-win64.zip](../../releases/download/v1.2.3/LanSpeaker-v1.2.3-win64.zip)。
+1. 前往 **[Releases](../../releases)** 页面下载最新版 Windows 64 位压缩包；当前版本为 **[v1.2.4](../../releases/tag/v1.2.4)**，点击直接下载 [LanSpeaker-v1.2.4-win64.zip](../../releases/download/v1.2.4/LanSpeaker-v1.2.4-win64.zip)。
 2. 解压到任意文件夹，直接双击 **`LanSpeaker.exe`** 即可弹出主控台窗口（无需安装任何运行库，基于 Windows 10/11 自带 WebView2）。
 3. **局域网放行**：如手机扫码打不开网页，右键解压目录中的 **`allow_firewall.ps1`** -> **「使用 PowerShell 运行」**，一键放行局域网端口 `8765`（HTTP 音响）与 `8766`（HTTPS 麦克风）。
 4. **手机一键接入**：
@@ -42,7 +43,7 @@
 ## 三、把手机/平板当作电脑麦克风
 
 1. **自动准备虚拟麦克风驱动**：由于 Windows 限制普通软件无法直接注册虚拟麦克风硬件，当你首次在主控台点击 **「启用无线麦克风」** 且电脑尚未安装驱动时，LanSpeaker 会**自动从官方下载并拉起免费签名驱动 [VB-Cable](https://vb-audio.com/Cable/)** 安装程序（只需在弹窗中点一次 **「Install Driver」**，无需安装任何额外常驻软件）。
-2. 安装完成后，LanSpeaker 会自动优先写入 `CABLE Input`，Windows「声音 → 输入设备」以及 **微信、QQ、腾讯会议、Discord、OBS** 中就会直接出现 **`CABLE Output (VB-Audio Virtual Cable)`**（你也可以在 Windows 声音设置里将其重命名为 `LanSpeaker 无线麦克风`）。
+2. 安装完成后，LanSpeaker 会自动优先写入 `CABLE Input`；如果系统音频采集正在使用 `CABLE Input`（避免自激啸叫），会自动改用同一虚拟声卡可用的 `CABLE In 16ch`。Windows「声音 → 输入设备」以及 **微信、QQ、腾讯会议、Discord、OBS** 中就会直接出现 **`CABLE Output (VB-Audio Virtual Cable)`**（你也可以在 Windows 声音设置里将其重命名为 `LanSpeaker 无线麦克风`）。
 3. 在手机端切到 HTTPS 后点击 **「开启麦克风」**，允许麦克风权限，确认状态显示 **「麦克风推流中」** 即可实时推流；若电脑已配置独立的麦克风输出设备（与音频采集声卡不同），收到开麦信号时主控台可自动启用无线麦克风。支持多台设备同时开麦自动混音，并在主控台独立调节每台设备的麦克风增益与静音。
 4. **防啸叫默认关闭**，避免不必要的音响响度降低；同一设备同时播放和录音并出现回声时，可点击 **「防啸叫: 关」** 开启。注意不要将麦克风输出和电脑音频采集设置为同一声卡，以免形成回路。
 
@@ -67,7 +68,7 @@
 | 关闭麦克风后音量仍异常 | v1.2.3 会自动尝试恢复播放会话；若设备未恢复，关闭并重新开启音响，必要时刷新 Safari 网页后重新连接。 |
 | Windows 通话软件开麦后其他声音变小 | 在 Windows「声音控制面板 → 通信」中选择「不执行任何操作」。此项与苹果端自身音频会话切换不同。 |
 
-> 升级旧版本时，请退出正在运行的旧版 LanSpeaker，解压并运行 v1.2.3，再刷新接收端页面或重新扫码，以确保使用新版网页音频逻辑。
+> 升级旧版本时，请退出正在运行的旧版 LanSpeaker，解压并运行 v1.2.4，再刷新接收端页面或重新扫码，以确保使用新版网页音频逻辑。
 
 ---
 

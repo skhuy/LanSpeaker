@@ -694,9 +694,20 @@ fn capture_session(
         let mut active = state.active_device_name.blocking_write();
         *active = chosen_name.clone();
     }
-    {
+    let capture_device_changed = {
         let mut cap_id = state.active_capture_device_id.blocking_write();
-        *cap_id = chosen_id.clone();
+        let changed = cap_id.as_str() != chosen_id.as_str();
+        if changed {
+            *cap_id = chosen_id.clone();
+        }
+        changed
+    };
+    if capture_device_changed {
+        // The microphone render thread avoids the device being captured to
+        // prevent feedback. Tell it to re-run auto selection immediately when
+        // this session switches the capture endpoint (including startup).
+        let next_mic = *state.mic_reload_tx.borrow() + 1;
+        let _ = state.mic_reload_tx.send(next_mic);
     }
     {
         let mut fmt_str = state.active_audio_format.blocking_write();

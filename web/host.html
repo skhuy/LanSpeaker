@@ -882,6 +882,11 @@
     return el;
   }
 
+  function isVbCableVirtualMic(name) {
+    const normalized = String(name || '').toLowerCase().replace(/\s+/g, '');
+    return normalized.includes('cablein16ch') || normalized.includes('cableinput');
+  }
+
   function updateDeviceCard(el, c) {
     const nameInput = el.querySelector('.dev-name-input');
     if (document.activeElement !== nameInput) {
@@ -989,7 +994,7 @@
       for (const d of snap.available_devices) {
         const opt = document.createElement('option');
         opt.value = d.id;
-        const isCable = /cable input/i.test(d.name);
+        const isCable = isVbCableVirtualMic(d.name);
         const isVm = /voicemeeter/i.test(d.name);
         const tag = isCable ? ' (VB-Cable 虚拟麦 · 推荐)' : (isVm ? ' (Voicemeeter · 需保持运行)' : '');
         opt.textContent = d.name + tag;
@@ -997,7 +1002,7 @@
         micDevSelect.appendChild(opt);
       }
     }
-    const usingCable = !!(snap.active_mic_device_name && /cable input/i.test(snap.active_mic_device_name));
+    const usingCable = isVbCableVirtualMic(snap.active_mic_device_name);
     if (snap.vbcable_installed && usingCable) {
       micInputGuide.className = 'mic-guide ok';
       micGuideText.innerHTML = '系统输入设备请选择：<code>CABLE Output (VB-Audio Virtual Cable)</code><br><span style="opacity:0.85;">提示：可在 Windows 声音设置中重命名为“LanSpeaker 无线麦克风”。如通话软件开启麦时系统自动压低其他声音，请在 Windows「声音控制面板 → 通信」选择「不执行任何操作」。</span>';
